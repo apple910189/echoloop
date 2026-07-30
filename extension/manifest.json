@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "EchoLoop",
+  "version": "0.1.0",
+  "description": "YouTube 英語精聽工具：0.1–4x 速度、自訂快進快退、A-B 循環、互動逐句字幕",
+  "action": {
+    "default_title": "開關 EchoLoop 面板"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "permissions": ["scripting", "activeTab"],
+  "content_scripts": [
+    {
+      "matches": ["*://www.youtube.com/*"],
+      "js": ["content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle",
+      "world": "MAIN"
+    }
+  ]
+}

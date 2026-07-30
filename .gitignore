@@ -1,0 +1,11 @@
+# 機密（依 WAT 框架規範，只放 .env / OAuth 檔）
+.env
+credentials.json
+token.json
+
+# 暫存與中間檔案（可隨時重新產生）
+.tmp/*
+!.tmp/.gitkeep
+
+# 系統雜項
+.DS_Store
