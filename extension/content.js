@@ -6,7 +6,7 @@
   window.__echoloopLoaded = true;
 
   // 版本號單一來源：tools/build_userscript.py 會從這裡讀取並同步 manifest.json 與 userscript 頭
-  const ECHOLOOP_VERSION = '0.3.0';
+  const ECHOLOOP_VERSION = '0.4.0';
   const STORAGE_KEY = 'echoloop-settings';
   const SPEED_MIN = 0.1;
   const SPEED_MAX = 4.0;
@@ -17,6 +17,7 @@
   const IS_MOBILE_YT = location.hostname === 'm.youtube.com';
 
   const state = {
+    enabled: true,        // false = 全部功能停用，回到 YouTube 原生行為
     speed: 1.0,
     seekSec: 5,
     loopA: null,          // A-B 循環的 A 點（秒）
@@ -40,6 +41,7 @@
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return;
       const s = JSON.parse(raw);
+      if (typeof s.enabled === 'boolean') state.enabled = s.enabled;
       if (typeof s.speed === 'number') state.speed = clamp(s.speed, SPEED_MIN, SPEED_MAX);
       if (typeof s.seekSec === 'number') state.seekSec = clamp(Math.round(s.seekSec), SEEK_MIN, SEEK_MAX);
       if (typeof s.sidebarOpen === 'boolean') state.sidebarOpen = s.sidebarOpen;
@@ -54,6 +56,7 @@
   function saveSettings() {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        enabled: state.enabled,
         speed: state.speed,
         seekSec: state.seekSec,
         sidebarOpen: state.sidebarOpen,
@@ -128,11 +131,13 @@
     // YouTube 會不定期重設 playbackRate；只要偵測到與目標值不同就覆寫回來。
     // 注意：這也會覆蓋 YouTube 原生速度選單，速度請一律透過 EchoLoop 控制。
     video.addEventListener('ratechange', () => {
+      if (!state.enabled) return;
       if (Math.abs(video.playbackRate - state.speed) > 0.001) {
         video.playbackRate = state.speed;
       }
     });
     video.addEventListener('loadedmetadata', () => {
+      if (!state.enabled) return;
       video.playbackRate = state.speed;
       updateMarkers();
     });
@@ -678,14 +683,21 @@
     subBtn.addEventListener('click', () => toggleSidebar());
     subRow.append(subBtn);
 
-    // 標題列：拖曳把手 + 隱藏按鈕
+    // 標題列：拖曳把手 + 停用/隱藏按鈕
     const header = el('div', 'el-panel-header');
     const title = el('span', 'el-panel-title', 'EchoLoop');
     title.appendChild(el('span', 'el-version', `v${ECHOLOOP_VERSION}`));
+    const powerBtn = el('button', 'el-btn el-close-btn', '⏻');
+    powerBtn.title = IS_MOBILE_YT
+      ? '停用 EchoLoop（點右下角浮球重新啟用）'
+      : '停用 EchoLoop（點工具列的 EchoLoop 圖示重新啟用）';
+    powerBtn.addEventListener('click', () => setEnabled(false));
     const hideBtn = el('button', 'el-btn el-close-btn', '✕');
     hideBtn.title = IS_MOBILE_YT ? '隱藏面板（點右下角浮球重新開啟）' : '隱藏面板（點工具列的 EchoLoop 圖示重新開啟）';
     hideBtn.addEventListener('click', () => togglePanel(false));
-    header.append(title, hideBtn);
+    const btns = el('div', 'el-panel-btns');
+    btns.append(powerBtn, hideBtn);
+    header.append(title, btns);
 
     panel.append(header, speedRow, seekRow, loopRow, subRow);
     document.body.appendChild(panel);
@@ -708,14 +720,24 @@
     if (document.getElementById('el-fab')) return;
     const fab = el('button', 'el-fab', 'EL');
     fab.id = 'el-fab';
-    fab.title = '開啟 EchoLoop 面板';
-    fab.addEventListener('click', () => togglePanel(true));
+    fab.addEventListener('click', () => {
+      if (!state.enabled) {
+        setEnabled(true);
+      } else {
+        togglePanel(true);
+      }
+    });
     document.body.appendChild(fab);
+    updateFab();
   }
 
   function updateFab() {
     const fab = document.getElementById('el-fab');
-    if (fab) fab.style.display = state.panelHidden ? '' : 'none';
+    if (!fab) return;
+    // 停用時浮球保留（變灰）當作重新啟用的入口；啟用時只在面板隱藏時顯示
+    fab.style.display = (!state.enabled || state.panelHidden) ? '' : 'none';
+    fab.classList.toggle('el-fab-off', !state.enabled);
+    fab.title = state.enabled ? '開啟 EchoLoop 面板' : '啟用 EchoLoop';
   }
 
   // 手機版字幕抽屜疊在面板上方：把 bottom 撐到面板高度
@@ -761,6 +783,33 @@
     });
   }
 
+  // 停用/啟用整個外掛。停用時所有行為回到 YouTube 原生；設定保留，重新啟用即恢復。
+  function setEnabled(on) {
+    if (state.enabled === on) return;
+    state.enabled = on;
+    saveSettings();
+    if (on) {
+      if (isWatchPage()) setupForWatchPage();
+      toast('EchoLoop 已啟用');
+    } else {
+      clearLoop(true);
+      const video = getVideo();
+      if (video) video.playbackRate = 1; // 還原原生速度，YouTube 速度選單恢復可用
+      for (const id of ['el-panel', 'el-sidebar']) {
+        const node = document.getElementById(id);
+        if (node) node.remove();
+      }
+      if (IS_MOBILE_YT) {
+        buildFab();
+        updateFab();
+      } else {
+        const fab = document.getElementById('el-fab');
+        if (fab) fab.remove();
+      }
+      toast('EchoLoop 已停用（設定保留）');
+    }
+  }
+
   function togglePanel(show) {
     const panel = document.getElementById('el-panel');
     if (!panel) return;
@@ -801,6 +850,7 @@
   }
 
   function onKeyDown(e) {
+    if (!state.enabled) return; // 停用時把所有按鍵（含 ←/→）還給 YouTube
     if (!isWatchPage()) return;
     if (e.ctrlKey || e.altKey || e.metaKey) return;
     if (isTypingTarget(e.target)) return;
@@ -845,6 +895,7 @@
   }
 
   function setupForWatchPage() {
+    if (!state.enabled) return;
     // SPA 切換影片時 <video> 元素會被重用、立刻可得，但 player response 可能還是上一部的；
     // 等 videoId 對上再初始化（最多等 8 秒，超過就照舊進行，避免 API 缺席時整個不啟動）
     const startedAt = Date.now();
@@ -874,17 +925,26 @@
     state.activeCueIndex = -1;
   }
 
+  function initPage() {
+    if (!isWatchPage()) return;
+    if (state.enabled) {
+      setupForWatchPage();
+    } else if (IS_MOBILE_YT) {
+      // 停用中也要有浮球，否則手機版沒有重新啟用的入口
+      buildFab();
+      updateFab();
+    }
+  }
+
   function onNavigate() {
     teardownPageState();
-    const panel = document.getElementById('el-panel');
-    const sidebar = document.getElementById('el-sidebar');
     if (isWatchPage()) {
-      setupForWatchPage();
+      initPage();
     } else {
-      if (panel) panel.remove();
-      if (sidebar) sidebar.remove();
-      const fab = document.getElementById('el-fab');
-      if (fab) fab.remove();
+      for (const id of ['el-panel', 'el-sidebar', 'el-fab']) {
+        const node = document.getElementById(id);
+        if (node) node.remove();
+      }
     }
   }
 
@@ -916,10 +976,16 @@
   } else {
     document.addEventListener('yt-navigate-finish', onNavigate);
   }
-  if (isWatchPage()) setupForWatchPage();
+  initPage();
 
-  // 給 background（工具列圖示）呼叫的面板開關
-  window.__echoloopTogglePanel = () => togglePanel();
+  // 給 background（工具列圖示）呼叫：停用中 → 重新啟用；啟用中 → 開關面板
+  window.__echoloopTogglePanel = () => {
+    if (!state.enabled) {
+      setEnabled(true);
+    } else {
+      togglePanel();
+    }
+  };
   // 除錯用
-  window.__echoloop = { state, loadCues, setSpeed, togglePanel };
+  window.__echoloop = { state, loadCues, setSpeed, togglePanel, setEnabled };
 })();

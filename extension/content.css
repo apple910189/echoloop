@@ -43,6 +43,18 @@
   margin-left: 5px;
 }
 
+.el-panel-btns {
+  display: flex;
+  gap: 4px;
+}
+
+/* 停用狀態的浮球：變灰，作為重新啟用入口 */
+.el-fab.el-fab-off {
+  color: #888;
+  border-color: #555;
+  opacity: 0.75;
+}
+
 .el-row {
   display: flex;
   align-items: center;
