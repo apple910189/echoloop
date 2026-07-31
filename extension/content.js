@@ -33,6 +33,8 @@
     panelPos: null,       // {left, top}，null 表示用預設右下角
     rafId: null,
     activeCueIndex: -1,
+    glossEnabled: true,   // 本地常用字表不需要 API key，所以預設開啟
+    glossDailyCap: 200,   // 每日 API 呼叫上限（一部影片通常 1 次）
   };
 
   // ---------- 設定存取 ----------
@@ -48,6 +50,8 @@
       if (typeof s.sidebarOpen === 'boolean') state.sidebarOpen = s.sidebarOpen;
       if (typeof s.autoScroll === 'boolean') state.autoScroll = s.autoScroll;
       if (typeof s.panelHidden === 'boolean') state.panelHidden = s.panelHidden;
+      if (typeof s.glossEnabled === 'boolean') state.glossEnabled = s.glossEnabled;
+      if (typeof s.glossDailyCap === 'number') state.glossDailyCap = clamp(s.glossDailyCap, 0, 10000);
       if (s.panelPos && typeof s.panelPos.left === 'number' && typeof s.panelPos.top === 'number') {
         state.panelPos = s.panelPos;
       }
@@ -64,6 +68,8 @@
         autoScroll: state.autoScroll,
         panelHidden: state.panelHidden,
         panelPos: state.panelPos,
+        glossEnabled: state.glossEnabled,
+        glossDailyCap: state.glossDailyCap,
       }));
     } catch (e) { /* ignore */ }
   }
@@ -493,6 +499,602 @@
       }
     }
     renderCueList();
+    prepareGlossary();
+  }
+
+  // ---------- 詞義查詢 ----------
+  //
+  // 成本策略：絕大多數 hover 都不該產生 API 呼叫。做法是在送出請求「之前」
+  // 先在本地把要問的字砍掉九成：
+  //   總字數 → 去重 → 扣停用詞 → 扣專有名詞 → 扣本地常用字表 → 扣 IndexedDB
+  // 剩下的生字在開啟側欄時「一次」問完，之後每次 hover 都只是查本地 Map。
+  //
+  // ⚠️ 這一段的切詞 / lemma / 停用詞 / 專有名詞規則必須與 tools/echoloop_text.py
+  // 保持一致，否則 tools/measure_funnel.py 量出來的成本不成立。
+
+  // 只處理拉丁字母。撇號與連字號只能出現在字中間，這樣 "don't"、"well-known"
+  // 是一個字，而句尾的 "word." 不會把句點吃進來。
+  const WORD_RE = /[A-Za-zÀ-ÖØ-öø-ÿ]+(?:['’‑-][A-Za-zÀ-ÖØ-öø-ÿ]+)*/g;
+  const MIN_LEMMA_LEN = 3;
+  const HOVER_DELAY_MS = 250;      // 停留多久才算「真的想查這個字」
+  const GLOSS_CHUNK = 120;         // 每次請求最多幾個生字
+  const BRIDGE_TIMEOUT_MS = 30000;
+
+  const STOPWORDS = new Set((
+    'a about above after again against all also am an and any are aren\'t as at ' +
+    'be because been before being below between both but by ' +
+    'can can\'t cannot could couldn\'t ' +
+    'did didn\'t do does doesn\'t doing don\'t down during ' +
+    'each few for from further ' +
+    'had hadn\'t has hasn\'t have haven\'t having he her here hers herself him himself ' +
+    'his how however i if in into is isn\'t it its itself i\'m i\'ve i\'ll i\'d just let\'s ' +
+    'me more most mustn\'t my myself no nor not now ' +
+    'of off on once only or other ought our ours ourselves out over own ' +
+    'same shan\'t she should shouldn\'t so some such ' +
+    'than that that\'s the their theirs them themselves then there there\'s these they ' +
+    'they\'re they\'ll they\'ve this those though through to too ' +
+    'under until up upon us very ' +
+    'was wasn\'t we we\'re we\'ve well were weren\'t what what\'s when where which while ' +
+    'who whom why will with won\'t would wouldn\'t ' +
+    'you you\'re you\'ve you\'ll your yours yourself yourselves'
+  ).split(' '));
+
+  const glossState = {
+    runtime: new Map(),   // 正規化字 → { g, src }，本次 session 的查詢結果
+    wordlist: null,       // 打包的常用字表（word → 詞義）
+    hasBridge: null,      // null = 還沒探測
+    hasKey: false,
+    runId: 0,             // 換影片時遞增，用來取消還在跑的預跑
+    status: '',           // 顯示在面板上的狀態文字
+    pausedUntil: 0,       // 熔斷器：429 之後暫停到什麼時候
+    disabled: false,      // 金鑰無效等致命錯誤 → 關掉 LLM 路徑
+  };
+
+  // ---------- 與 bridge.js / service worker 溝通 ----------
+
+  const bridgePending = new Map();
+  let bridgeSeq = 0;
+
+  window.addEventListener('message', (event) => {
+    if (event.source !== window) return;
+    const msg = event.data;
+    if (!msg || msg.type !== 'echoloop-gloss-res') return;
+    const entry = bridgePending.get(msg.reqId);
+    if (!entry) return;
+    bridgePending.delete(msg.reqId);
+    clearTimeout(entry.timer);
+    entry.resolve(msg.payload);
+  });
+
+  function callBridge(payload, timeoutMs = BRIDGE_TIMEOUT_MS) {
+    return new Promise((resolve) => {
+      const reqId = `el-${Date.now()}-${bridgeSeq++}`;
+      const timer = setTimeout(() => {
+        bridgePending.delete(reqId);
+        resolve({ ok: false, code: 'notransport' });
+      }, timeoutMs);
+      bridgePending.set(reqId, { resolve, timer });
+      window.postMessage({ type: 'echoloop-gloss-req', reqId, payload }, location.origin);
+    });
+  }
+
+  // 不依賴 bridge 的 ready 廣播（兩支 content script 的載入順序沒有保證），
+  // 改用一次短逾時的請求來探測。iOS 的 userscript 沒有 bridge，這裡會失敗，
+  // 於是 LLM 路徑關閉、只留本地詞表。
+  async function probeBridge() {
+    if (glossState.hasBridge === true) return true;
+    // service worker 可能處於休眠，第一次喚醒要花點時間。逾時太短會誤判成
+    // 「此環境沒有 bridge」，然後整個 session 都不再查詢 —— 使用者看到的就是
+    // hover 沒反應。所以放寬逾時並重試一次，且失敗不快取成永久狀態。
+    for (const timeout of [8000, 8000]) {
+      const res = await callBridge({ type: 'getKeyState' }, timeout);
+      if (res && res.ok) {
+        glossState.hasBridge = true;
+        glossState.hasKey = Boolean(res.hasKey);
+        return true;
+      }
+    }
+    glossState.hasBridge = false;
+    return false;
+  }
+
+  // ---------- IndexedDB：跨影片共用的生字快取 ----------
+  //
+  // 用 IndexedDB 而非 localStorage：非同步不卡 UI，也不會撞到 5MB 上限。
+  // 這是「越用越省」的來源 —— 看到第 20 部影片時多數生字都已經在裡面了。
+
+  const IDB_NAME = 'echoloop';
+  const IDB_STORE = 'gloss';
+  // 送查方式或 prompt 改變時要遞增，讓舊的快取失效。
+  // 否則改善了翻譯品質，已經查過的字仍會從快取回傳舊的爛結果。
+  // v2：改送原始字形（保留大小寫）+ prompt 加入專有名詞處理規則
+  // v3：專有名詞改回「譯名＋這是什麼」，不再回籠統類別（SpaceX/Grok 被誤標成人名）
+  const GLOSS_PROMPT_VERSION = 3;
+  let idbPromise = null;
+
+  function idbOpen() {
+    if (idbPromise) return idbPromise;
+    idbPromise = new Promise((resolve) => {
+      let req;
+      try {
+        req = indexedDB.open(IDB_NAME, 1);
+      } catch (e) {
+        resolve(null);
+        return;
+      }
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) {
+          // known 欄位目前沒用到，但預留給之後的「這個我會」個人詞彙表，
+          // 免得屆時要做資料遷移
+          db.createObjectStore(IDB_STORE, { keyPath: 'word' });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+      req.onblocked = () => resolve(null);
+    });
+    return idbPromise;
+  }
+
+  async function idbGetMany(words) {
+    const db = await idbOpen();
+    const out = new Map();
+    if (!db || !words.length) return out;
+    return new Promise((resolve) => {
+      let tx;
+      try {
+        tx = db.transaction(IDB_STORE, 'readonly');
+      } catch (e) {
+        resolve(out);
+        return;
+      }
+      const store = tx.objectStore(IDB_STORE);
+      let left = words.length;
+      for (const w of words) {
+        const r = store.get(w);
+        r.onsuccess = () => {
+          // 版本不符的舊快取直接忽略，讓它重新查一次
+          if (r.result && r.result.g && r.result.v === GLOSS_PROMPT_VERSION) {
+            out.set(w, { g: r.result.g, src: 'cache' });
+          }
+          if (--left === 0) resolve(out);
+        };
+        r.onerror = () => { if (--left === 0) resolve(out); };
+      }
+      tx.onerror = () => resolve(out);
+    });
+  }
+
+  async function idbPutMany(entries) {
+    const db = await idbOpen();
+    if (!db || !entries.length) return;
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      const store = tx.objectStore(IDB_STORE);
+      const ts = Date.now();
+      for (const [word, g] of entries) {
+        store.put({ word, g, ts, known: false, v: GLOSS_PROMPT_VERSION });
+      }
+    } catch (e) { /* 快取寫不進去不該影響功能 */ }
+  }
+
+  // ---------- 切詞與過濾（對應 tools/echoloop_text.py） ----------
+
+  function normalizeWord(word) {
+    let w = word.toLowerCase().replace(/’/g, "'").replace(/‑/g, '-');
+    if (w.endsWith("'s") && w.length > 3) w = w.slice(0, -2);
+    else if (w.endsWith("'") && w.length > 2) w = w.slice(0, -1);
+    return w;
+  }
+
+  // 保守的原形還原。方向偏向「判定為認識」—— 代價是少問幾個字，
+  // 而不是給出錯誤的詞義（-s/-ed/-ing 這類屈折變化不改變字義）。
+  function lemmaCandidates(word) {
+    const w = normalizeWord(word);
+    const out = [w];
+    const add = (s) => { if (s.length >= MIN_LEMMA_LEN && !out.includes(s)) out.push(s); };
+
+    if (w.endsWith('ies') && w.length > 4) add(w.slice(0, -3) + 'y');
+    if (w.endsWith('es') && w.length > 3) add(w.slice(0, -2));
+    if (w.endsWith('s') && !w.endsWith('ss')) add(w.slice(0, -1));
+
+    if (w.endsWith('ied') && w.length > 4) add(w.slice(0, -3) + 'y');
+    if (w.endsWith('ed') && w.length > 3) {
+      add(w.slice(0, -2));                        // crossed → cross
+      // used → use，但擋掉 seed→see / feed→fee / deed→dee
+      if (!w.endsWith('eed')) add(w.slice(0, -1));
+      if (w.length > 4 && w[w.length - 3] === w[w.length - 4]) add(w.slice(0, -3));
+    }
+    if (w.endsWith('ing') && w.length > 4) {
+      add(w.slice(0, -3));                        // crossing → cross
+      add(w.slice(0, -3) + 'e');                  // making   → make
+      if (w.length > 5 && w[w.length - 4] === w[w.length - 5]) add(w.slice(0, -4));
+    }
+
+    // 刻意「不」處理 -ly / -er / -est。
+    //
+    // 上面幾條是「屈折」變化：cross/crossed/crossing 的字義相同，套用原形的
+    // 詞義一定安全。-ly / -er / -est 則是「派生」，會改變甚至反轉字義：
+    //   hardly ≠ hard（幾乎不 vs 困難）   barely ≠ bare
+    //   corner ≠ corn                     forest ≠ for      honest ≠ hon
+    // 而且加了也沒好處 —— quickly / bigger / biggest / better / easier 這些
+    // 常見的派生字本來就落在前 10000 的詞頻表內，會直接命中自己。
+    // 依「寧可多問幾個字，也不要給錯詞義」的原則，這裡不做。
+
+    return out;
+  }
+
+  // 在本地詞表裡找詞義，找不到回 null。回傳原形的詞義即可 ——
+  // 屈折變化不改變字義。
+  function wordlistLookup(word) {
+    const wl = glossState.wordlist;
+    if (!wl) return null;
+    for (const c of lemmaCandidates(word)) {
+      if (Object.prototype.hasOwnProperty.call(wl, c)) return wl[c];
+    }
+    return null;
+  }
+
+  // ---------- 預跑：開啟側欄時一次問完全部生字 ----------
+
+  async function loadWordlist() {
+    if (glossState.wordlist) return;
+    const res = await callBridge({ type: 'wordlist' }, 10000);
+    glossState.wordlist = (res && res.ok && res.wordlist) ? res.wordlist : {};
+  }
+
+  function buildFunnel(cues) {
+    const firstSeen = new Map();   // 正規化字 → 第一次出現的 cue index（當語境用）
+    // 送查時要用「原始字形」而非正規化後的小寫：句中大寫是判斷專有名詞
+    // （節目名、人名、公司名）最強的線索，抹掉它等於要模型用猜的。
+    const firstForm = new Map();   // 正規化字 → 第一次出現時的原始字形
+    let total = 0;
+    cues.forEach((cue, idx) => {
+      for (const m of cue.text.matchAll(WORD_RE)) {
+        total++;
+        const key = normalizeWord(m[0]);
+        if (!firstSeen.has(key)) { firstSeen.set(key, idx); firstForm.set(key, m[0]); }
+      }
+    });
+
+    // 只扣停用詞。其餘實詞「全部」帶語境問一次 —— 包括本地詞表有的字。
+    //
+    // 這裡刻意不再用本地詞表過濾。原本那樣做省錢，但方向是錯的：本地詞表涵蓋
+    // 的是最常用的字，而最常用的字恰恰歧義最多（mean / run / right / set / get）。
+    // 拿靜態詞表去回答這些字，等於把最需要語境的字做成無語境查表。
+    //
+    // 專有名詞也不再排除。啟發式判斷分不出「Insider（頻道品牌）」與使用者真正
+    // 想查的實詞，誤傷的代價（看到一個沒有資訊量的標籤）遠大於省下的那點錢。
+    const distinct = [...firstSeen.keys()];
+    const targets = distinct.filter(w => !STOPWORDS.has(w));
+
+    return { total, distinct, targets, firstSeen, firstForm };
+  }
+
+  function setGlossStatus(text) {
+    glossState.status = text;
+    const node = document.getElementById('el-gloss-status');
+    if (node) node.textContent = text;
+  }
+
+  async function prepareGlossary() {
+    if (!state.glossEnabled || !state.cues.length) return;
+    const runId = ++glossState.runId;
+    const alive = () => runId === glossState.runId;
+
+    if (!(await probeBridge()) || !alive()) {
+      setGlossStatus('詞義：本地詞表');
+      return;
+    }
+    await loadWordlist();
+    if (!alive()) return;
+
+    const f = buildFunnel(state.cues);
+
+    console.info('[EchoLoop] 詞義漏斗：' +
+      `總字數 ${f.total} → 去重 ${f.distinct.length} → 扣停用詞 ${f.targets.length}`);
+
+    if (!f.targets.length) { setGlossStatus('詞義：已就緒'); return; }
+
+    // IndexedDB：以「字」為 key，跨影片共用（越用越省的來源）。
+    // 模型標記為多義（amb）的字不寫進這裡 —— 那種字的意思會隨影片改變，
+    // 快取下來就會在別部影片給出錯的語境義。
+    const cached = await idbGetMany(f.targets);
+    if (!alive()) return;
+    for (const [w, v] of cached) glossState.runtime.set(w, v);
+
+    const missing = f.targets.filter(w => !glossState.runtime.has(w));
+    console.info(`[EchoLoop] 扣 IndexedDB 快取 → ${missing.length} 個字需要問 LLM`);
+    if (!missing.length) { setGlossStatus('詞義：已就緒（全部命中快取）'); return; }
+
+    if (glossState.disabled) { setGlossStatus('詞義：已停用'); return; }
+    if (!glossState.hasKey) {
+      setGlossStatus(`詞義：需設定 .env 金鑰（${missing.length} 個字待查）`);
+      return;
+    }
+    if (Date.now() < glossState.pausedUntil) { setGlossStatus('詞義：暫停中（速率限制）'); return; }
+    if (!checkDailyCap()) { setGlossStatus('詞義：已達今日上限'); return; }
+
+    let done = 0;
+    for (let i = 0; i < missing.length; i += GLOSS_CHUNK) {
+      if (!alive() || glossState.disabled) return;
+      const chunk = missing.slice(i, i + GLOSS_CHUNK);
+      setGlossStatus(`詞義：查詢中… ${done}/${missing.length}`);
+
+      const entries = chunk.map((w, n) => ({
+        i: n,
+        word: f.firstForm.get(w) || w,   // 保留大小寫
+        ctx: state.cues[f.firstSeen.get(w)]?.text || '',
+      }));
+      const res = await callBridge({ type: 'gloss', entries });
+      if (!alive()) return;
+
+      if (!res || !res.ok) {
+        handleGlossError(res);
+        return;
+      }
+
+      const put = [];
+      for (const item of res.items || []) {
+        const w = chunk[item.i];
+        const g = (item.g || '').trim();
+        if (!w || !g) continue;
+        const amb = Boolean(item.amb);
+        glossState.runtime.set(w, { g, src: 'llm', amb });
+        // 多義字只留在本次 session，不進跨影片快取
+        if (!amb) put.push([w, g]);
+      }
+      idbPutMany(put);
+      recordUsage(res.usage);
+      done += chunk.length;
+    }
+    setGlossStatus('詞義：已就緒');
+  }
+
+  function handleGlossError(res) {
+    const code = res && res.code;
+    if (code === 'auth') {
+      glossState.disabled = true;
+      // 顯示 API 回傳的實際原因（金鑰錯誤 / 額度不足 / 權限不足是不同的問題）
+      const why = (res.error || '').slice(0, 120);
+      setGlossStatus(`詞義：驗證失敗 (${res.status})${why ? ' — ' + why : ''}`);
+      toast(`EchoLoop：API 驗證失敗 (${res.status})，詳情見面板與背景頁 console`);
+    } else if (code === 'rate') {
+      glossState.pausedUntil = Date.now() + (res.retryAfter || 30) * 1000;
+      setGlossStatus('詞義：暫停中（速率限制）');
+      toast('EchoLoop：查詢過於頻繁，稍後自動重試');
+    } else if (code === 'nokey') {
+      glossState.hasKey = false;
+      setGlossStatus('詞義：需設定 API Key');
+    } else if (code === 'notransport') {
+      glossState.hasBridge = false;
+      setGlossStatus('詞義：本地詞表');
+    } else {
+      setGlossStatus('詞義：查詢失敗');
+      toast('EchoLoop：詞義查詢失敗');
+    }
+  }
+
+  // ---------- 用量計數 ----------
+
+  const USAGE_KEY = 'echoloop-gloss-usage';
+
+  function readUsage() {
+    try {
+      const u = JSON.parse(localStorage.getItem(USAGE_KEY) || '{}');
+      const today = new Date().toISOString().slice(0, 10);
+      if (u.date !== today) return { date: today, calls: 0, inTok: 0, outTok: 0 };
+      return u;
+    } catch (e) {
+      return { date: new Date().toISOString().slice(0, 10), calls: 0, inTok: 0, outTok: 0 };
+    }
+  }
+
+  function recordUsage(usage) {
+    const u = readUsage();
+    u.calls += 1;
+    if (usage) {
+      u.inTok += usage.input_tokens || 0;
+      u.outTok += usage.output_tokens || 0;
+    }
+    try { localStorage.setItem(USAGE_KEY, JSON.stringify(u)); } catch (e) { /* ignore */ }
+    updateUsageLabel();
+  }
+
+  function checkDailyCap() {
+    return readUsage().calls < state.glossDailyCap;
+  }
+
+  // claude-haiku-4-5：input $1 / output $5 per MTok
+  function usageCostUsd(u) {
+    return u.inTok * 1e-6 + u.outTok * 5e-6;
+  }
+
+  function updateUsageLabel() {
+    const node = document.getElementById('el-gloss-usage');
+    if (!node) return;
+    const u = readUsage();
+    node.textContent = u.calls
+      ? `今日 ${u.calls} 次 ≈ $${usageCostUsd(u).toFixed(4)}`
+      : '今日 0 次';
+  }
+
+  // ---------- hover 互動 ----------
+
+  let hoverTimer = null;
+  let hoverSpan = null;
+  let lastMouse = { x: 0, y: 0 };
+
+  // 惰性切詞：不要在 renderCueList 時就把上千句切成 span，
+  // 那會產生數萬個節點。等滑鼠真的進到這一行才切。
+  function tokenizeRow(row) {
+    if (row.dataset.tokenized) return;
+    row.dataset.tokenized = '1';
+    const node = row.querySelector('.el-cue-text');
+    if (!node) return;
+    const text = node.textContent;
+    const frag = document.createDocumentFragment();
+    let last = 0;
+    for (const m of text.matchAll(WORD_RE)) {
+      if (m.index > last) frag.appendChild(document.createTextNode(text.slice(last, m.index)));
+      const word = m[0];
+      const key = normalizeWord(word);
+      const skip = STOPWORDS.has(key);
+      const span = el('span', skip ? 'el-w el-w-skip' : 'el-w', word);
+      span.dataset.w = key;
+      frag.appendChild(span);
+      last = m.index + word.length;
+    }
+    if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+    node.replaceChildren(frag);
+  }
+
+  // 優先序：語境查詢結果 > 本地靜態詞表。
+  // 本地詞表已降級成「等待語境結果時的暫代」與離線備援，不再是主要來源 ——
+  // 它對 mean / run / right 這種多義字只能給無語境的並列詞條。
+  function lookupGloss(key) {
+    const rt = glossState.runtime.get(key);
+    if (rt) return rt;
+    const local = wordlistLookup(key);
+    if (local) return { g: local, src: 'local' };
+    return null;
+  }
+
+  function onCueListMouseMove(e) {
+    lastMouse = { x: e.clientX, y: e.clientY };
+  }
+
+  function onCueListMouseOver(e) {
+    if (!state.glossEnabled) return;
+    const row = e.target.closest && e.target.closest('.el-cue');
+    if (!row) return;
+
+    if (!row.dataset.tokenized) {
+      tokenizeRow(row);
+      // 切詞會換掉游標底下的節點，瀏覽器不會自動補一次 mouseover。
+      // 直接用座標找出游標現在壓在哪個 span，避免使用者不動滑鼠就沒反應。
+      const under = document.elementFromPoint(lastMouse.x, lastMouse.y);
+      if (under && under.classList && under.classList.contains('el-w')) armHover(under);
+      return;
+    }
+
+    const span = e.target.closest('.el-w');
+    if (span && !span.classList.contains('el-w-skip')) armHover(span);
+  }
+
+  function armHover(span) {
+    if (span === hoverSpan) return;
+    cancelHover();
+    hoverSpan = span;
+    hoverTimer = setTimeout(() => showGlossFor(span), HOVER_DELAY_MS);
+  }
+
+  function cancelHover() {
+    clearTimeout(hoverTimer);
+    hoverTimer = null;
+    hoverSpan = null;
+  }
+
+  function onCueListMouseOut(e) {
+    const span = e.target.closest && e.target.closest('.el-w');
+    if (!span) return;
+    cancelHover();
+    hideGloss();
+  }
+
+  async function showGlossFor(span) {
+    const key = span.dataset.w;
+    if (!key) return;
+    const hit = lookupGloss(key);
+    if (hit) {
+      renderGloss(span, span.textContent, hit.g, hit.src);
+      return;
+    }
+    // 預跑漏掉的字才走到這裡（罕見字、換字幕軌、預跑還沒跑完）。
+    //
+    // 這裡一定要給回饋。先前為了避免干擾改成靜默 return，結果是「hover 沒反應」，
+    // 使用者看起來就像功能卡死 —— 沒有 API Key 是最常見的情況，而那正是最需要
+    // 明確告知的時候。
+    if (!glossState.hasBridge) {
+      renderGloss(span, span.textContent, '此環境不支援查詢', 'none');
+      return;
+    }
+    if (!glossState.hasKey) {
+      renderGloss(span, span.textContent, '請先設定金鑰：.env 加 ANTHROPIC_API_KEY，再跑 tools/sync_key.py', 'none');
+      return;
+    }
+    if (glossState.disabled) {
+      renderGloss(span, span.textContent, '金鑰驗證失敗，請檢查 .env', 'none');
+      return;
+    }
+    if (Date.now() < glossState.pausedUntil) {
+      renderGloss(span, span.textContent, '查詢暫停中（速率限制）', 'none');
+      return;
+    }
+    if (!checkDailyCap()) {
+      renderGloss(span, span.textContent, '已達今日查詢上限', 'none');
+      return;
+    }
+
+    renderGloss(span, span.textContent, '…', 'loading');
+    const row = span.closest('.el-cue');
+    const ctx = row ? row.querySelector('.el-cue-text')?.textContent || '' : '';
+    const res = await callBridge({ type: 'gloss', entries: [{ i: 0, word: span.textContent, ctx }] });
+    if (!res || !res.ok) {
+      handleGlossError(res);
+      if (hoverSpan === span) renderGloss(span, span.textContent, '（查詢失敗）', 'none');
+      return;
+    }
+    recordUsage(res.usage);
+    const g = ((res.items || [])[0]?.g || '').trim();
+    if (g) {
+      glossState.runtime.set(key, { g, src: 'llm' });
+      idbPutMany([[key, g]]);
+    }
+    // 使用者可能已經移開滑鼠。結果照樣寫進快取（token 已經付了），只是不顯示。
+    if (hoverSpan === span) renderGloss(span, span.textContent, g || '（查無詞義）', g ? 'llm' : 'none');
+  }
+
+  function ensureGlossNode() {
+    let node = document.getElementById('el-gloss');
+    if (!node) {
+      node = el('div', 'el-gloss');
+      node.id = 'el-gloss';
+      document.body.appendChild(node);
+    }
+    return node;
+  }
+
+  const SRC_LABEL = {
+    // 標示詞義來源，讓使用者一眼看出這條是否有考慮語境
+    local: '靜態詞表 · 未依語境', cache: '已查過', llm: '依語境',
+    loading: '', none: '',
+  };
+
+  function renderGloss(span, word, gloss, src) {
+    const node = ensureGlossNode();
+    node.replaceChildren();
+    node.append(el('div', 'el-gloss-word', word), el('div', 'el-gloss-text', gloss));
+    if (SRC_LABEL[src]) node.appendChild(el('div', 'el-gloss-src', SRC_LABEL[src]));
+    node.style.display = '';
+
+    // 錨在側欄左緣、與該字垂直對齊，並夾在視窗範圍內
+    const sidebar = document.getElementById('el-sidebar');
+    const rect = span.getBoundingClientRect();
+    const box = node.getBoundingClientRect();
+    const sidebarLeft = sidebar ? sidebar.getBoundingClientRect().left : window.innerWidth;
+    let left = sidebarLeft - box.width - 10;
+    if (left < 8) left = 8;
+    let top = rect.top + rect.height / 2 - box.height / 2;
+    top = Math.max(8, Math.min(top, window.innerHeight - box.height - 8));
+    node.style.left = `${Math.round(left)}px`;
+    node.style.top = `${Math.round(top)}px`;
+  }
+
+  function hideGloss() {
+    const node = document.getElementById('el-gloss');
+    if (node) node.style.display = 'none';
   }
 
   // ---------- 字幕側欄 UI ----------
@@ -533,6 +1135,11 @@
 
     const list = el('div', 'el-cue-list');
     list.id = 'el-cue-list';
+    // 事件委派：不要每個字都綁 listener，一部影片可能有上萬個 span
+    list.addEventListener('mousemove', onCueListMouseMove);
+    list.addEventListener('mouseover', onCueListMouseOver);
+    list.addEventListener('mouseout', onCueListMouseOut);
+    list.addEventListener('mouseleave', () => { cancelHover(); hideGloss(); });
 
     sidebar.append(header, list);
     document.body.appendChild(sidebar);
@@ -700,6 +1307,32 @@
     subBtn.addEventListener('click', () => toggleSidebar());
     subRow.append(subBtn);
 
+    // 詞義列
+    const glossRow = el('div', 'el-row');
+    const glossLabel = el('label', 'el-scroll-label');
+    const glossBox = el('input');
+    glossBox.type = 'checkbox';
+    glossBox.checked = state.glossEnabled;
+    glossBox.title = '滑鼠停在字幕的英文字上約 0.25 秒，左側顯示中文詞義';
+    glossBox.addEventListener('change', () => {
+      state.glossEnabled = glossBox.checked;
+      saveSettings();
+      if (state.glossEnabled) prepareGlossary();
+      else { cancelHover(); hideGloss(); }
+    });
+    glossLabel.append(glossBox, document.createTextNode('詞義'));
+
+    const usage = el('span', 'el-gloss-usage');
+    usage.id = 'el-gloss-usage';
+
+    const status = el('span', 'el-gloss-status', glossState.status);
+    status.id = 'el-gloss-status';
+
+    glossRow.append(glossLabel, usage);
+
+    const statusRow = el('div', 'el-row');
+    statusRow.append(status);
+
     // 標題列：拖曳把手 + 停用/隱藏按鈕
     const header = el('div', 'el-panel-header');
     const title = el('span', 'el-panel-title', 'EchoLoop');
@@ -716,8 +1349,9 @@
     btns.append(powerBtn, hideBtn);
     header.append(title, btns);
 
-    panel.append(header, speedRow, seekRow, loopRow, subRow);
+    panel.append(header, speedRow, seekRow, loopRow, subRow, glossRow, statusRow);
     document.body.appendChild(panel);
+    updateUsageLabel();
     if (IS_MOBILE_YT) {
       // 手機版固定在底部，不拖曳；改用浮球重新叫出面板
       buildFab();
@@ -942,6 +1576,12 @@
     state.tracks = [];
     state.trackIndex = -1;
     state.activeCueIndex = -1;
+    // 取消還在跑的預跑（runId 對不上的迴圈會自己結束）
+    glossState.runId++;
+    glossState.status = '';
+    cancelHover();
+    hideGloss();
+    // glossState.runtime 與 IndexedDB 刻意不清 —— 跨影片重用正是省錢的來源
   }
 
   function initPage() {
@@ -960,7 +1600,7 @@
     if (isWatchPage()) {
       initPage();
     } else {
-      for (const id of ['el-panel', 'el-sidebar', 'el-fab']) {
+      for (const id of ['el-panel', 'el-sidebar', 'el-fab', 'el-gloss']) {
         const node = document.getElementById(id);
         if (node) node.remove();
       }

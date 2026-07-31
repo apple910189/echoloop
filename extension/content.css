@@ -265,6 +265,85 @@
   text-align: center;
 }
 
+/* ---------- 詞義：字幕中的可查單字 ---------- */
+
+/* 只有實詞可互動。停用詞（the/of/is…）不加底線也不觸發查詢，
+   否則整行都在閃、也徒增雜訊。 */
+.el-w {
+  border-bottom: 1px dotted rgba(255, 255, 255, 0.25);
+  cursor: help;
+}
+
+.el-w:hover {
+  background: rgba(62, 166, 255, 0.25);
+  border-bottom-color: #3ea6ff;
+}
+
+.el-w-skip {
+  border-bottom: none;
+  cursor: inherit;
+}
+
+.el-w-skip:hover {
+  background: none;
+}
+
+/* ---------- 詞義彈出面板 ---------- */
+
+.el-gloss {
+  position: fixed;
+  /* 先擺到畫面外：第一次顯示時要先量寬高才能定位，
+     不這樣做會在 (0,0) 閃一格 */
+  left: -9999px;
+  top: -9999px;
+  z-index: 3002;              /* 在 toast(3001) 之上 */
+  max-width: 220px;
+  background: rgba(20, 20, 20, 0.96);
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-family: "Roboto", "Noto Sans TC", sans-serif;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+  pointer-events: none;       /* 不要擋住底下的字，也不會自己搶到 hover */
+}
+
+.el-gloss-word {
+  font-size: 13px;
+  font-weight: 600;
+  color: #3ea6ff;
+  margin-bottom: 3px;
+  word-break: break-word;
+}
+
+.el-gloss-text {
+  font-size: 15px;
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.el-gloss-src {
+  margin-top: 4px;
+  font-size: 11px;
+  color: #888;
+}
+
+/* ---------- 面板上的詞義狀態 / 用量 ---------- */
+
+.el-gloss-usage,
+.el-gloss-status {
+  font-size: 11px;
+  color: #999;
+}
+
+.el-gloss-usage {
+  margin-left: auto;          /* 靠右，與左邊的開關拉開 */
+}
+
+.el-gloss-status:empty {
+  display: none;
+}
+
 /* ---------- 手機版（m.youtube.com，.el-mobile 由 content.js 加上） ---------- */
 
 /* 面板：底部固定的大按鈕列 */
