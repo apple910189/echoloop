@@ -340,6 +340,21 @@
   margin-left: auto;          /* 靠右，與左邊的開關拉開 */
 }
 
+/* 詞庫維護鈕（重查／匯出／匯入）：不搶主要控制項的視覺重量 */
+.el-btn-sm {
+  padding: 1px 6px;
+  font-size: 11px;
+}
+
+.el-btn-sm:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.el-btn-sm:disabled:hover {
+  background: #333;
+}
+
 .el-gloss-status:empty {
   display: none;
 }

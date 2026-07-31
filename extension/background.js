@@ -194,6 +194,152 @@ async function requestGloss(entries) {
   };
 }
 
+// ---------- 詞義快取：存在擴充功能自己的空間 ----------
+//
+// 快取原本放在 content.js 的 IndexedDB，那是 youtube.com 的 origin storage：
+// 清除 YouTube 網站資料、開無痕視窗、瀏覽器空間不足時的驅逐，都會讓累積的
+// 查詢成果消失 —— 等於把已經付過的錢再付一次。搬到 chrome.storage.local 之後
+// 只有解除安裝擴充功能才會清掉，也不受頁面那側影響。
+//
+// 版面配置：
+//   g:<word>          → { g, v, ts }              全域字義，跨影片共用（只收非多義字）
+//   vid:<id>|<lang>   → { words: {w:g}, v, ts }   單片字義，含多義字（語境＝這部影片）
+//   vidIndex          → [key, …]                  依最近使用排序，超量時汰換最舊的
+//
+// 多義字（mean / run / right）之所以不能進全域層：它們的意思會隨影片改變，
+// 存進去就會在別部影片給出錯的語境義。但同一部影片裡語境不變，所以放進單片層
+// 完全安全 —— 重看同一部影片因此不需要再打任何 API。
+const CACHE_PREFIX = 'g:';
+const VIDEO_PREFIX = 'vid:';
+const VIDEO_INDEX_KEY = 'vidIndex';
+const MAX_VIDEOS = 60;      // 一部影片約 10KB，60 部遠低於 local 的 10MB 上限
+
+function newer(a, b) {
+  const av = a.v || 0;
+  const bv = b.v || 0;
+  if (av !== bv) return av > bv;
+  return (a.ts || 0) > (b.ts || 0);
+}
+
+async function cacheGet(words) {
+  const got = await chrome.storage.local.get(words.map(w => CACHE_PREFIX + w));
+  const hits = {};
+  for (const w of words) {
+    const r = got[CACHE_PREFIX + w];
+    if (r && r.g) hits[w] = { g: r.g, v: r.v || 0 };
+  }
+  return hits;
+}
+
+async function cachePut(entries) {
+  const obj = {};
+  const ts = Date.now();
+  for (const e of entries) {
+    if (!e || !e.word || !e.g) continue;
+    obj[CACHE_PREFIX + e.word] = { g: e.g, v: e.v || 0, ts };
+  }
+  const n = Object.keys(obj).length;
+  if (n) await chrome.storage.local.set(obj);
+  return n;
+}
+
+// 讀寫都算「用過」。只看寫入的話，反覆重看的影片會因為不再寫入而被汰換掉，
+// 那正好是最該留著的那些。
+async function touchVideo(key) {
+  const stored = await chrome.storage.local.get(VIDEO_INDEX_KEY);
+  const idx = Array.isArray(stored[VIDEO_INDEX_KEY]) ? stored[VIDEO_INDEX_KEY] : [];
+  const next = [key, ...idx.filter(k => k !== key)];
+  const drop = next.slice(MAX_VIDEOS);
+  if (drop.length) await chrome.storage.local.remove(drop);
+  await chrome.storage.local.set({ [VIDEO_INDEX_KEY]: next.slice(0, MAX_VIDEOS) });
+}
+
+async function videoGet(key) {
+  const k = VIDEO_PREFIX + key;
+  const got = await chrome.storage.local.get(k);
+  const entry = got[k];
+  if (!entry || !entry.words) return null;
+  touchVideo(k);
+  return entry;
+}
+
+async function videoPut(key, words, v) {
+  const k = VIDEO_PREFIX + key;
+  await chrome.storage.local.set({ [k]: { words, v: v || 0, ts: Date.now() } });
+  await touchVideo(k);
+  return Object.keys(words).length;
+}
+
+async function cacheExport() {
+  const all = await chrome.storage.local.get(null);
+  const words = {};
+  const videos = {};
+  for (const [k, val] of Object.entries(all)) {
+    if (k.startsWith(CACHE_PREFIX)) {
+      if (val && val.g) words[k.slice(CACHE_PREFIX.length)] = { g: val.g, v: val.v || 0, ts: val.ts || 0 };
+    } else if (k.startsWith(VIDEO_PREFIX)) {
+      if (val && val.words) videos[k.slice(VIDEO_PREFIX.length)] = val;
+    }
+  }
+  return { words, videos };
+}
+
+// 合併而非覆蓋 —— 匯入別人的詞庫不該弄丟自己已經查過的字。
+// 同一個字兩邊都有時，取 prompt 版本較新的；版本相同則取時間較新的。
+async function cacheImport(data) {
+  const words = (data && data.words) || {};
+  const videos = (data && data.videos) || {};
+  let added = 0;
+  let updated = 0;
+  let skipped = 0;
+
+  const names = Object.keys(words);
+  for (let i = 0; i < names.length; i += 500) {
+    const batch = names.slice(i, i + 500);
+    const existing = await chrome.storage.local.get(batch.map(w => CACHE_PREFIX + w));
+    const obj = {};
+    for (const w of batch) {
+      const incoming = words[w];
+      if (!incoming || !incoming.g) continue;
+      const k = CACHE_PREFIX + w;
+      const cur = existing[k];
+      const val = { g: incoming.g, v: incoming.v || 0, ts: incoming.ts || Date.now() };
+      if (!cur) { obj[k] = val; added++; }
+      else if (newer(val, cur)) { obj[k] = val; updated++; }
+      else skipped++;
+    }
+    if (Object.keys(obj).length) await chrome.storage.local.set(obj);
+  }
+
+  for (const [key, entry] of Object.entries(videos)) {
+    if (!entry || !entry.words) continue;
+    const k = VIDEO_PREFIX + key;
+    const got = await chrome.storage.local.get(k);
+    if (got[k] && !newer(entry, got[k])) continue;
+    await chrome.storage.local.set({ [k]: entry });
+    await touchVideo(k);
+  }
+
+  return { added, updated, skipped };
+}
+
+async function cacheStats() {
+  // 每次載入字幕都會問一次，所以盡量不要把整個詞庫倒出來。
+  // getKeys 是 Chrome 130+ 才有的，舊版退回 get(null)。
+  const keys = typeof chrome.storage.local.getKeys === 'function'
+    ? await chrome.storage.local.getKeys()
+    : Object.keys(await chrome.storage.local.get(null));
+  let words = 0;
+  let videos = 0;
+  for (const k of keys) {
+    if (k.startsWith(CACHE_PREFIX)) words++;
+    else if (k.startsWith(VIDEO_PREFIX)) videos++;
+  }
+  let bytes = 0;
+  try { bytes = await chrome.storage.local.getBytesInUse(null); } catch (e) { /* 非必要 */ }
+  return { words, videos, bytes };
+}
+
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (!msg || typeof msg.type !== 'string') return false;
 
@@ -214,6 +360,50 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === 'getKeyState') {
     // 只回報有沒有設定，永遠不回傳 key 本身
     getKey().then(k => sendResponse({ ok: true, hasKey: Boolean(k) }));
+    return true;
+  }
+
+  // 快取操作一律包 catch：storage 失敗不該讓查詢功能整個掛掉，
+  // content.js 收到 ok:false 會自己退回 IndexedDB。
+  const fail = (e) => ({ ok: false, code: 'storage', error: String(e && e.message || e) });
+
+  if (msg.type === 'cacheGet') {
+    const words = Array.isArray(msg.words) ? msg.words : [];
+    if (!words.length) { sendResponse({ ok: true, hits: {} }); return false; }
+    cacheGet(words).then(hits => sendResponse({ ok: true, hits })).catch(e => sendResponse(fail(e)));
+    return true;
+  }
+
+  if (msg.type === 'cachePut') {
+    const entries = Array.isArray(msg.entries) ? msg.entries : [];
+    cachePut(entries).then(n => sendResponse({ ok: true, count: n })).catch(e => sendResponse(fail(e)));
+    return true;
+  }
+
+  if (msg.type === 'videoGet') {
+    if (typeof msg.key !== 'string') { sendResponse({ ok: false, code: 'badreq' }); return false; }
+    videoGet(msg.key).then(entry => sendResponse({ ok: true, entry })).catch(e => sendResponse(fail(e)));
+    return true;
+  }
+
+  if (msg.type === 'videoPut') {
+    if (typeof msg.key !== 'string' || !msg.words) { sendResponse({ ok: false, code: 'badreq' }); return false; }
+    videoPut(msg.key, msg.words, msg.v).then(n => sendResponse({ ok: true, count: n })).catch(e => sendResponse(fail(e)));
+    return true;
+  }
+
+  if (msg.type === 'cacheExport') {
+    cacheExport().then(r => sendResponse({ ok: true, ...r })).catch(e => sendResponse(fail(e)));
+    return true;
+  }
+
+  if (msg.type === 'cacheImport') {
+    cacheImport(msg.data).then(r => sendResponse({ ok: true, ...r })).catch(e => sendResponse(fail(e)));
+    return true;
+  }
+
+  if (msg.type === 'cacheStats') {
+    cacheStats().then(r => sendResponse({ ok: true, ...r })).catch(e => sendResponse(fail(e)));
     return true;
   }
 
