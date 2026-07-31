@@ -2,6 +2,8 @@
 .env
 credentials.json
 token.json
+# 由 tools/sync_key.py 從 .env 產生，內含金鑰，絕不進版控
+extension/data/dev-key.json
 
 # 暫存與中間檔案（可隨時重新產生）
 .tmp/*
@@ -12,6 +14,10 @@ dist/
 
 # xcodegen 產生（ios/project.yml 是唯一真相）
 ios/EchoLoop.xcodeproj/
+
+# Python 快取
+__pycache__/
+*.pyc
 
 # 系統雜項
 .DS_Store
