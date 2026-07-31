@@ -540,7 +540,10 @@
   ).split(' '));
 
   const glossState = {
-    runtime: new Map(),   // 正規化字 → { g, src }，本次 session 的查詢結果
+    runtime: new Map(),   // 正規化字 → { g, src, stale }，本次 session 的查詢結果
+    stale: new Set(),     // 快取版本比 GLOSS_PROMPT_VERSION 舊的字，可按「重查」更新
+    migrated: false,      // 舊 IndexedDB 是否已搬進擴充功能空間（本 session 內）
+    vkey: '',             // runtime 目前對應的「影片|字幕軌」，換了就清空
     wordlist: null,       // 打包的常用字表（word → 詞義）
     hasBridge: null,      // null = 還沒探測
     hasKey: false,
@@ -598,15 +601,21 @@
     return false;
   }
 
-  // ---------- IndexedDB：跨影片共用的生字快取 ----------
+  // ---------- 生字快取：IndexedDB（備援） ----------
   //
-  // 用 IndexedDB 而非 localStorage：非同步不卡 UI，也不會撞到 5MB 上限。
-  // 這是「越用越省」的來源 —— 看到第 20 部影片時多數生字都已經在裡面了。
+  // 首選是擴充功能自己的 chrome.storage.local（見下面的 cacheGetMany）。
+  // 這裡的 IndexedDB 留著有兩個用途：
+  //   1. 沒有 bridge 的環境（iOS userscript）唯一能用的持久層
+  //   2. 舊版使用者的資料來源 —— migrateIdbOnce 會把它搬進擴充功能空間
+  // 它是 youtube.com 的 origin storage，清除網站資料就會消失，所以不再是主力。
 
   const IDB_NAME = 'echoloop';
   const IDB_STORE = 'gloss';
-  // 送查方式或 prompt 改變時要遞增，讓舊的快取失效。
-  // 否則改善了翻譯品質，已經查過的字仍會從快取回傳舊的爛結果。
+  // 送查方式或 prompt 改變時要遞增。
+  //
+  // 注意：遞增「不會」清掉舊快取。舊版詞義照樣顯示（有總比沒有好），只是會被
+  // 標成「舊版」並在面板上給一個「重查」按鈕，由使用者決定要不要花錢更新。
+  // 先前是靜默全砍重查 —— 那等於每改一次 prompt 就把整個詞庫的錢重付一次。
   // v2：改送原始字形（保留大小寫）+ prompt 加入專有名詞處理規則
   // v3：專有名詞改回「譯名＋這是什麼」，不再回籠統類別（SpaceX/Grok 被誤標成人名）
   const GLOSS_PROMPT_VERSION = 3;
@@ -654,15 +663,37 @@
       for (const w of words) {
         const r = store.get(w);
         r.onsuccess = () => {
-          // 版本不符的舊快取直接忽略，讓它重新查一次
-          if (r.result && r.result.g && r.result.v === GLOSS_PROMPT_VERSION) {
-            out.set(w, { g: r.result.g, src: 'cache' });
-          }
+          // 版本不符的舊快取照樣回傳，由呼叫端標成「舊版」（惰性汰換）
+          if (r.result && r.result.g) out.set(w, { g: r.result.g, v: r.result.v || 0 });
           if (--left === 0) resolve(out);
         };
         r.onerror = () => { if (--left === 0) resolve(out); };
       }
       tx.onerror = () => resolve(out);
+    });
+  }
+
+  // 只給 migrateIdbOnce 用：把整個舊快取倒出來搬家。
+  async function idbGetAll() {
+    const db = await idbOpen();
+    if (!db) return [];
+    return new Promise((resolve) => {
+      let tx;
+      try {
+        tx = db.transaction(IDB_STORE, 'readonly');
+      } catch (e) {
+        resolve([]);
+        return;
+      }
+      const req = tx.objectStore(IDB_STORE).getAll();
+      req.onsuccess = () => {
+        const rows = (req.result || [])
+          .filter(r => r && r.word && r.g)
+          .map(r => ({ word: r.word, g: r.g, v: r.v || 0 }));
+        resolve(rows);
+      };
+      req.onerror = () => resolve([]);
+      tx.onerror = () => resolve([]);
     });
   }
 
@@ -677,6 +708,77 @@
         store.put({ word, g, ts, known: false, v: GLOSS_PROMPT_VERSION });
       }
     } catch (e) { /* 快取寫不進去不該影響功能 */ }
+  }
+
+  // ---------- 快取抽象層：優先用擴充功能空間，退回 IndexedDB ----------
+  //
+  // 兩層快取：
+  //   全域層（word → 詞義）      跨影片共用，只收非多義字
+  //   單片層（videoId|lang）     含多義字，語境＝這部影片，重看同一部零成本
+  //
+  // 單片層只在有 bridge 時存在。沒有 bridge 就沒有 LLM 路徑，也就沒有東西要快取。
+
+  const MIGRATED_KEY = 'echoloop-gloss-migrated';
+  const CACHE_TIMEOUT_MS = 20000;
+
+  function cacheBackend() {
+    return glossState.hasBridge === true ? 'ext' : 'idb';
+  }
+
+  // 把舊的 IndexedDB 資料搬進擴充功能空間。合併式寫入，重跑不會有副作用 ——
+  // 所以旗標存在 localStorage（會跟著網站資料一起被清掉）也無所謂。
+  async function migrateIdbOnce() {
+    if (glossState.migrated || cacheBackend() !== 'ext') return;
+    glossState.migrated = true;
+    try {
+      if (localStorage.getItem(MIGRATED_KEY) === '1') return;
+    } catch (e) { /* 讀不到就當作沒搬過 */ }
+    const rows = await idbGetAll();
+    if (rows.length) {
+      const res = await callBridge({ type: 'cachePut', entries: rows }, 60000);
+      if (!res || !res.ok) { glossState.migrated = false; return; }
+      console.info(`[EchoLoop] 已將 ${rows.length} 筆舊 IndexedDB 快取搬進擴充功能儲存空間`);
+    }
+    try { localStorage.setItem(MIGRATED_KEY, '1'); } catch (e) { /* ignore */ }
+  }
+
+  // 回傳 Map：word → { g, v }
+  async function cacheGetMany(words) {
+    if (!words.length) return new Map();
+    if (cacheBackend() === 'ext') {
+      const res = await callBridge({ type: 'cacheGet', words }, CACHE_TIMEOUT_MS);
+      if (res && res.ok) return new Map(Object.entries(res.hits || {}));
+      // storage 出問題就退回 IndexedDB —— 讀到舊資料也比整批重查便宜
+    }
+    return idbGetMany(words);
+  }
+
+  // entries: [{ word, g }]
+  async function cachePutMany(entries) {
+    if (!entries.length) return;
+    if (cacheBackend() === 'ext') {
+      const payload = entries.map(e => ({ word: e.word, g: e.g, v: GLOSS_PROMPT_VERSION }));
+      const res = await callBridge({ type: 'cachePut', entries: payload }, CACHE_TIMEOUT_MS);
+      if (res && res.ok) return;
+    }
+    idbPutMany(entries.map(e => [e.word, e.g]));
+  }
+
+  // 字幕軌也要進 key：同一部影片的英文軌與自動字幕軌切出來的字不同。
+  function videoCacheKey() {
+    const track = state.tracks[state.trackIndex];
+    return `${getVideoId() || 'unknown'}|${track ? track.languageCode : ''}`;
+  }
+
+  async function videoCacheGet(key) {
+    if (cacheBackend() !== 'ext') return null;
+    const res = await callBridge({ type: 'videoGet', key }, CACHE_TIMEOUT_MS);
+    return (res && res.ok && res.entry) ? res.entry : null;
+  }
+
+  async function videoCachePut(key, words) {
+    if (cacheBackend() !== 'ext') return;
+    await callBridge({ type: 'videoPut', key, words, v: GLOSS_PROMPT_VERSION }, CACHE_TIMEOUT_MS);
   }
 
   // ---------- 切詞與過濾（對應 tools/echoloop_text.py） ----------
@@ -778,8 +880,18 @@
     if (node) node.textContent = text;
   }
 
-  async function prepareGlossary() {
+  // 已就緒的狀態文字。有舊版詞義時附上數量，並讓「重查」按鈕現身。
+  function finishGlossary(note) {
+    const n = glossState.stale.size;
+    setGlossStatus(`詞義：已就緒${note || ''}${n ? `，${n} 個字為舊版` : ''}`);
+    updateGlossButtons();
+    updateCacheLabel();
+  }
+
+  // opts.refreshStale：忽略舊版快取，把那些字重新送查（面板「重查」按鈕）
+  async function prepareGlossary(opts) {
     if (!state.glossEnabled || !state.cues.length) return;
+    const refreshStale = Boolean(opts && opts.refreshStale);
     const runId = ++glossState.runId;
     const alive = () => runId === glossState.runId;
 
@@ -787,7 +899,15 @@
       setGlossStatus('詞義：本地詞表');
       return;
     }
+    // 面板建好時還沒探測過 bridge，匯出/匯入是停用的。確認可用後補開。
+    updateGlossButtons();
+    updateCacheLabel();
+
     await loadWordlist();
+    if (!alive()) return;
+    // 一定要等它做完：搬家沒完成就去讀快取，會把還沒搬過去的字判成「沒查過」，
+    // 等於把整個舊詞庫的錢再付一次。這只在升級後跑一次。
+    await migrateIdbOnce();
     if (!alive()) return;
 
     const f = buildFunnel(state.cues);
@@ -795,18 +915,56 @@
     console.info('[EchoLoop] 詞義漏斗：' +
       `總字數 ${f.total} → 去重 ${f.distinct.length} → 扣停用詞 ${f.targets.length}`);
 
-    if (!f.targets.length) { setGlossStatus('詞義：已就緒'); return; }
+    // 換影片或換字幕軌就清掉 runtime。多義字的詞義只在原本那部影片成立，
+    // 留著會在下一部影片給出錯的語境義；重看的成本由單片快取吸收。
+    const vkey = videoCacheKey();
+    if (glossState.vkey !== vkey) {
+      glossState.runtime.clear();
+      glossState.vkey = vkey;
+    }
 
-    // IndexedDB：以「字」為 key，跨影片共用（越用越省的來源）。
-    // 模型標記為多義（amb）的字不寫進這裡 —— 那種字的意思會隨影片改變，
-    // 快取下來就會在別部影片給出錯的語境義。
-    const cached = await idbGetMany(f.targets);
+    // 重查：先把上一輪標成舊版的字從 runtime 移除。不移的話下面會判定它們
+    // 「已經有了」而略過，按鈕就變成沒作用。
+    if (refreshStale) {
+      for (const w of glossState.stale) glossState.runtime.delete(w);
+    }
+    glossState.stale.clear();
+    if (!f.targets.length) { finishGlossary(); return; }
+
+    // 收快取結果。stale = prompt 版本比現在舊，照樣採用（惰性汰換），
+    // 只是標記起來讓使用者決定要不要花錢重查。
+    const take = (w, g, v) => {
+      const stale = (v || 0) !== GLOSS_PROMPT_VERSION;
+      if (stale && refreshStale) return;
+      glossState.runtime.set(w, { g, src: 'cache', stale });
+      if (stale) glossState.stale.add(w);
+    };
+
+    // 第一層：單片快取。含多義字 —— 語境就是這部影片，所以完全安全。
+    // 重看同一部影片（精聽最常見的行為）因此一次 API 都不用打。
+    const vc = await videoCacheGet(vkey);
     if (!alive()) return;
-    for (const [w, v] of cached) glossState.runtime.set(w, v);
+    if (vc && vc.words) {
+      for (const w of f.targets) {
+        if (vc.words[w]) take(w, vc.words[w], vc.v);
+      }
+    }
+
+    // 第二層：全域快取，跨影片共用（越用越省的來源）。
+    // 模型標記為多義（amb）的字不寫進這層 —— 那種字的意思會隨影片改變。
+    const rest = f.targets.filter(w => !glossState.runtime.has(w));
+    const cached = await cacheGetMany(rest);
+    if (!alive()) return;
+    for (const [w, r] of cached) take(w, r.g, r.v);
 
     const missing = f.targets.filter(w => !glossState.runtime.has(w));
-    console.info(`[EchoLoop] 扣 IndexedDB 快取 → ${missing.length} 個字需要問 LLM`);
-    if (!missing.length) { setGlossStatus('詞義：已就緒（全部命中快取）'); return; }
+    console.info(`[EchoLoop] 扣快取（單片 ${f.targets.length - rest.length}、` +
+      `全域 ${rest.length - missing.length}）→ ${missing.length} 個字需要問 LLM`);
+    if (!missing.length) {
+      await saveVideoCache(vkey, f.targets);
+      finishGlossary('（全部命中快取）');
+      return;
+    }
 
     if (glossState.disabled) { setGlossStatus('詞義：已停用'); return; }
     if (!glossState.hasKey) {
@@ -842,14 +1000,29 @@
         if (!w || !g) continue;
         const amb = Boolean(item.amb);
         glossState.runtime.set(w, { g, src: 'llm', amb });
-        // 多義字只留在本次 session，不進跨影片快取
-        if (!amb) put.push([w, g]);
+        glossState.stale.delete(w);
+        // 多義字不進跨影片的全域快取，但下面的單片快取收 —— 那裡語境不會變
+        if (!amb) put.push({ word: w, g });
       }
-      idbPutMany(put);
+      cachePutMany(put);
       recordUsage(res.usage);
       done += chunk.length;
     }
-    setGlossStatus('詞義：已就緒');
+
+    await saveVideoCache(vkey, f.targets);
+    finishGlossary();
+  }
+
+  // 把這部影片解出來的詞義整包存起來（含多義字）。之後重看、重新整理、
+  // 換裝置匯入之後，都不必再打任何 API。
+  async function saveVideoCache(key, targets) {
+    const words = {};
+    for (const w of targets) {
+      const rt = glossState.runtime.get(w);
+      // 舊版詞義不寫回去，否則會被當成目前版本、再也不會提示重查
+      if (rt && rt.g && !rt.stale) words[w] = rt.g;
+    }
+    if (Object.keys(words).length) await videoCachePut(key, words);
   }
 
   function handleGlossError(res) {
@@ -918,6 +1091,91 @@
     node.textContent = u.calls
       ? `今日 ${u.calls} 次 ≈ $${usageCostUsd(u).toFixed(4)}`
       : '今日 0 次';
+  }
+
+  // ---------- 詞庫維護：重查 / 匯出 / 匯入 ----------
+
+  function updateGlossButtons() {
+    const refresh = document.getElementById('el-gloss-refresh');
+    if (refresh) {
+      const n = glossState.stale.size;
+      refresh.style.display = n ? '' : 'none';
+      refresh.title = `把 ${n} 個舊版詞義重新送查（會花費 API 額度）`;
+    }
+    const ext = cacheBackend() === 'ext';
+    for (const id of ['el-gloss-export', 'el-gloss-import']) {
+      const node = document.getElementById(id);
+      if (node) node.disabled = !ext;
+    }
+  }
+
+  async function updateCacheLabel() {
+    const node = document.getElementById('el-gloss-cache');
+    if (!node) return;
+    if (cacheBackend() !== 'ext') { node.textContent = ''; return; }
+    const res = await callBridge({ type: 'cacheStats' }, CACHE_TIMEOUT_MS);
+    if (!res || !res.ok) { node.textContent = ''; return; }
+    const kb = Math.round((res.bytes || 0) / 1024);
+    node.textContent = `詞庫 ${res.words} 字 / ${res.videos} 片${kb ? ` · ${kb}KB` : ''}`;
+  }
+
+  const EXPORT_FORMAT = 'echoloop-gloss';
+
+  async function exportGlossCache() {
+    if (cacheBackend() !== 'ext') { toast('EchoLoop：此環境沒有擴充功能儲存空間，無法匯出'); return; }
+    const res = await callBridge({ type: 'cacheExport' }, 60000);
+    if (!res || !res.ok) { toast('EchoLoop：詞庫匯出失敗'); return; }
+    const payload = {
+      format: EXPORT_FORMAT,
+      version: 1,
+      promptVersion: GLOSS_PROMPT_VERSION,
+      exportedAt: new Date().toISOString(),
+      words: res.words || {},
+      videos: res.videos || {},
+    };
+    const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = el('a');
+    a.href = url;
+    a.download = `echoloop-gloss-${payload.exportedAt.slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    toast(`EchoLoop：已匯出 ${Object.keys(payload.words).length} 個字`);
+  }
+
+  function importGlossCache() {
+    if (cacheBackend() !== 'ext') { toast('EchoLoop：此環境沒有擴充功能儲存空間，無法匯入'); return; }
+    const input = el('input');
+    input.type = 'file';
+    input.accept = 'application/json,.json';
+    input.style.display = 'none';
+    input.addEventListener('change', async () => {
+      const file = input.files && input.files[0];
+      input.remove();
+      if (!file) return;
+      let data;
+      try {
+        data = JSON.parse(await file.text());
+      } catch (e) {
+        toast('EchoLoop：檔案不是有效的 JSON');
+        return;
+      }
+      if (!data || data.format !== EXPORT_FORMAT || !data.words) {
+        toast('EchoLoop：這不是 EchoLoop 詞庫檔');
+        return;
+      }
+      toast('EchoLoop：詞庫匯入中…');
+      const res = await callBridge({ type: 'cacheImport', data }, 120000);
+      if (!res || !res.ok) { toast('EchoLoop：詞庫匯入失敗'); return; }
+      toast(`EchoLoop：匯入完成 —— 新增 ${res.added}、更新 ${res.updated}、略過 ${res.skipped}`);
+      updateCacheLabel();
+      // 匯進來的字要立刻能用，重跑一次預跑把它們收進 runtime
+      if (state.glossEnabled && state.cues.length) prepareGlossary();
+    });
+    document.body.appendChild(input);
+    input.click();
   }
 
   // ---------- hover 互動 ----------
@@ -1008,7 +1266,7 @@
     if (!key) return;
     const hit = lookupGloss(key);
     if (hit) {
-      renderGloss(span, span.textContent, hit.g, hit.src);
+      renderGloss(span, span.textContent, hit.g, hit.stale ? 'stale' : hit.src);
       return;
     }
     // 預跑漏掉的字才走到這裡（罕見字、換字幕軌、預跑還沒跑完）。
@@ -1047,10 +1305,15 @@
       return;
     }
     recordUsage(res.usage);
-    const g = ((res.items || [])[0]?.g || '').trim();
+    const item = (res.items || [])[0];
+    const g = (item?.g || '').trim();
     if (g) {
-      glossState.runtime.set(key, { g, src: 'llm' });
-      idbPutMany([[key, g]]);
+      const amb = Boolean(item.amb);
+      glossState.runtime.set(key, { g, src: 'llm', amb });
+      glossState.stale.delete(key);
+      // 與預跑同一條規則：多義字不進全域快取。這條路徑不寫單片快取
+      // （每次 hover 重寫整包不划算），下次預跑會把它一起存進去。
+      if (!amb) cachePutMany([{ word: key, g }]);
     }
     // 使用者可能已經移開滑鼠。結果照樣寫進快取（token 已經付了），只是不顯示。
     if (hoverSpan === span) renderGloss(span, span.textContent, g || '（查無詞義）', g ? 'llm' : 'none');
@@ -1069,7 +1332,7 @@
   const SRC_LABEL = {
     // 標示詞義來源，讓使用者一眼看出這條是否有考慮語境
     local: '靜態詞表 · 未依語境', cache: '已查過', llm: '依語境',
-    loading: '', none: '',
+    stale: '已查過 · 舊版詞庫', loading: '', none: '',
   };
 
   function renderGloss(span, word, gloss, src) {
@@ -1322,16 +1585,36 @@
     });
     glossLabel.append(glossBox, document.createTextNode('詞義'));
 
+    // 只在有舊版詞義時才出現（updateGlossButtons 控制）
+    const refreshBtn = el('button', 'el-btn el-btn-sm', '重查');
+    refreshBtn.id = 'el-gloss-refresh';
+    refreshBtn.style.display = 'none';
+    refreshBtn.addEventListener('click', () => prepareGlossary({ refreshStale: true }));
+
     const usage = el('span', 'el-gloss-usage');
     usage.id = 'el-gloss-usage';
 
     const status = el('span', 'el-gloss-status', glossState.status);
     status.id = 'el-gloss-status';
 
-    glossRow.append(glossLabel, usage);
+    glossRow.append(glossLabel, refreshBtn, usage);
 
     const statusRow = el('div', 'el-row');
     statusRow.append(status);
+
+    // 詞庫列：匯出／匯入 —— 換裝置、換瀏覽器不必重新花錢查一遍
+    const cacheRow = el('div', 'el-row');
+    const exportBtn = el('button', 'el-btn el-btn-sm', '匯出');
+    exportBtn.id = 'el-gloss-export';
+    exportBtn.title = '把累積的詞庫存成 JSON 檔';
+    exportBtn.addEventListener('click', exportGlossCache);
+    const importBtn = el('button', 'el-btn el-btn-sm', '匯入');
+    importBtn.id = 'el-gloss-import';
+    importBtn.title = '從 JSON 檔合併詞庫（不會蓋掉已有的字）';
+    importBtn.addEventListener('click', importGlossCache);
+    const cacheLabel = el('span', 'el-gloss-usage');
+    cacheLabel.id = 'el-gloss-cache';
+    cacheRow.append(el('span', 'el-label', '詞庫'), exportBtn, importBtn, cacheLabel);
 
     // 標題列：拖曳把手 + 停用/隱藏按鈕
     const header = el('div', 'el-panel-header');
@@ -1349,9 +1632,11 @@
     btns.append(powerBtn, hideBtn);
     header.append(title, btns);
 
-    panel.append(header, speedRow, seekRow, loopRow, subRow, glossRow, statusRow);
+    panel.append(header, speedRow, seekRow, loopRow, subRow, glossRow, statusRow, cacheRow);
     document.body.appendChild(panel);
     updateUsageLabel();
+    updateGlossButtons();
+    updateCacheLabel();
     if (IS_MOBILE_YT) {
       // 手機版固定在底部，不拖曳；改用浮球重新叫出面板
       buildFab();
