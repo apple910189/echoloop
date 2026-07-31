@@ -1494,19 +1494,77 @@
 
   // ---------- 鍵盤快捷鍵 ----------
 
+  // 不吃文字輸入的控制項（checkbox / radio / 按鈕類）不該擋掉快捷鍵。
+  // 這些 type 點一下焦點就留在上面，若一律當成「正在打字」，使用者一勾完
+  // 「詞義」或「跟隨」，所有快捷鍵就整組失效，而且沒有任何提示。
+  const NON_TYPING_INPUT_TYPES = new Set([
+    'checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color', 'file', 'image',
+  ]);
+
   function isTypingTarget(target) {
     if (!target) return false;
     const tag = target.tagName;
-    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+    if (tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) return true;
+    if (tag !== 'INPUT') return false;
+    return !NON_TYPING_INPUT_TYPES.has(String(target.type || 'text').toLowerCase());
   }
 
+  // 取得這次按鍵對應的快捷鍵代號。
+  //
+  // 不能只看 e.key：中文輸入法啟用時，字母鍵的 e.key 會變成 'Process'（或組字中
+  // 的中文字），於是所有字母快捷鍵一起失效，而方向鍵不受影響。改用 e.code
+  // （實體按鍵位置，與輸入法、鍵盤配置無關）當後備。
+  //
+  // 先試 e.key 是為了尊重使用者的鍵盤配置（例如 Dvorak），e.code 只在 e.key
+  // 不是單一可用字元時才接手。
+  function shortcutKey(e) {
+    // e.key 只在它是 ASCII 可列印字元時可信。
+    //
+    // 注音輸入法按 S 會給 e.key = 'ㄋ'（長度 1、isComposing 為 false），
+    // 若只檢查長度就會把它當成有效按鍵直接採用，e.code 的後備永遠不會執行。
+    // 其他非拉丁配置（俄文、日文等）也是同樣情形。
+    if (typeof e.key === 'string' && /^[\x20-\x7E]$/.test(e.key)) {
+      return e.key.toLowerCase();
+    }
+
+    if (typeof e.code === 'string') {
+      const letter = /^Key([A-Z])$/.exec(e.code);
+      if (letter) return letter[1].toLowerCase();
+      if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') return e.code.toLowerCase();
+    }
+    if (typeof e.key === 'string' && e.key.length > 1) return e.key.toLowerCase();
+    return null;
+  }
+
+  // 由 __echoloop.debugKeys() 開啟。直接記錄真正的 handler 收到什麼，
+  // 而不是用計時探針 —— 後者要求使用者在 console 執行完再按鍵，
+  // 按鍵往往被 DevTools 收走，量到的是假的「零事件」。
+  let keyDebug = false;
+
   function onKeyDown(e) {
+    if (keyDebug) {
+      const t = e.target;
+      console.log('[EchoLoop] keydown', {
+        key: e.key,
+        code: e.code,
+        isComposing: e.isComposing,
+        keyCode: e.keyCode,
+        解析結果: shortcutKey(e),
+        target: t && (t.tagName + (t.type ? `[${t.type}]` : '')),
+        enabled: state.enabled,
+        watchPage: isWatchPage(),
+        被當成打字中: isTypingTarget(t),
+        修飾鍵: [e.ctrlKey && 'ctrl', e.altKey && 'alt', e.metaKey && 'meta']
+          .filter(Boolean).join('+') || '無',
+      });
+    }
     if (!state.enabled) return; // 停用時把所有按鍵（含 ←/→）還給 YouTube
     if (!isWatchPage()) return;
     if (e.ctrlKey || e.altKey || e.metaKey) return;
     if (isTypingTarget(e.target)) return;
 
-    const key = e.key.toLowerCase();
+    const key = shortcutKey(e);
+    if (!key) return;
     const step = e.shiftKey ? 0.5 : 0.1;
     let handled = true;
     switch (key) {
@@ -1629,7 +1687,11 @@
 
   loadSettings();
   installNetworkHooks();
-  document.addEventListener('keydown', onKeyDown, true);
+  // 註冊在 window 的 capture 階段：capture 的傳遞順序是 window → document → target，
+  // 所以這裡一定早於任何掛在 document 上的 capture listener。同一節點上的
+  // capture listener 依「註冊順序」觸發，若 YouTube 先在 document 註冊並呼叫
+  // stopImmediatePropagation，掛在 document 上的我們就永遠收不到事件。
+  window.addEventListener('keydown', onKeyDown, true);
   if (IS_MOBILE_YT) {
     installMobileNavigationHooks();
   } else {
@@ -1645,6 +1707,20 @@
       togglePanel();
     }
   };
+  // 快捷鍵診斷：在 YouTube 分頁的 console 執行 __echoloop.debugKeys()，
+  // 然後回到網頁按快捷鍵。每次按鍵都會印出 handler 實際收到的內容。
+  function debugKeys(on = true) {
+    keyDebug = on;
+    if (!on) { console.log('[EchoLoop] 按鍵記錄已關閉。'); return; }
+    console.log('[EchoLoop] 版本', ECHOLOOP_VERSION, '— 按鍵記錄已開啟。');
+    console.log('  state.enabled =', state.enabled);
+    console.log('  isWatchPage() =', isWatchPage(), ' pathname =', location.pathname);
+    console.log('');
+    console.log('  現在請「點一下 YouTube 頁面」把焦點移回網頁，再按 s。');
+    console.log('  （在 console 裡按鍵會被 DevTools 收走，量不到東西）');
+    console.log('  每次按鍵都會印出一行。關閉：__echoloop.debugKeys(false)');
+  }
+
   // 除錯用
-  window.__echoloop = { state, loadCues, setSpeed, togglePanel, setEnabled };
+  window.__echoloop = { state, loadCues, setSpeed, togglePanel, setEnabled, debugKeys };
 })();
