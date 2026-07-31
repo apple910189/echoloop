@@ -5,11 +5,16 @@
   if (window.__echoloopLoaded) return;
   window.__echoloopLoaded = true;
 
+  // 版本號單一來源：tools/build_userscript.py 會從這裡讀取並同步 manifest.json 與 userscript 頭
+  const ECHOLOOP_VERSION = '0.3.0';
   const STORAGE_KEY = 'echoloop-settings';
   const SPEED_MIN = 0.1;
   const SPEED_MAX = 4.0;
   const SEEK_MIN = 1;
   const SEEK_MAX = 30;
+  // m.youtube.com（手機版頁面，經 userscript 注入）：player root 同樣是 #movie_player、
+  // 同一支 player JS，但控制列 DOM、導航事件與操作方式（觸控）不同
+  const IS_MOBILE_YT = location.hostname === 'm.youtube.com';
 
   const state = {
     speed: 1.0,
@@ -250,8 +255,16 @@
 
   // ---------- 進度條上的 A/B 標記 ----------
 
+  function getProgressBar() {
+    // 桌面版 → 手機版候選選擇器依序嘗試；都找不到就退化為只在面板顯示 A/B 時間
+    return document.querySelector('#movie_player .ytp-progress-bar')
+      || document.querySelector('#movie_player .progress-bar-line')
+      || document.querySelector('#movie_player [class*="ProgressBarLine"]')
+      || document.querySelector('#movie_player .progress-bar');
+  }
+
   function updateMarkers() {
-    const bar = document.querySelector('#movie_player .ytp-progress-bar');
+    const bar = getProgressBar();
     const video = getVideo();
     for (const key of ['a', 'b']) {
       let marker = document.getElementById(`el-marker-${key}`);
@@ -265,6 +278,8 @@
         marker = el('div', 'el-marker');
         marker.id = `el-marker-${key}`;
         marker.textContent = key.toUpperCase();
+        // 標記用 left:% 絕對定位，容器必須是 positioned element（手機版進度條可能是 static）
+        if (getComputedStyle(bar).position === 'static') bar.style.position = 'relative';
         bar.appendChild(marker);
       }
       marker.style.left = `${(time / video.duration) * 100}%`;
@@ -466,6 +481,7 @@
     if (sidebar) sidebar.remove();
     sidebar = el('aside', 'el-sidebar');
     sidebar.id = 'el-sidebar';
+    if (IS_MOBILE_YT) sidebar.classList.add('el-mobile');
 
     const header = el('div', 'el-sidebar-header');
     const title = el('span', 'el-sidebar-title', 'EchoLoop 字幕');
@@ -501,6 +517,7 @@
     document.body.appendChild(sidebar);
     sidebar.style.display = state.sidebarOpen ? '' : 'none';
     refreshTrackSelect();
+    layoutMobileSheet();
   }
 
   function refreshTrackSelect() {
@@ -568,6 +585,7 @@
     state.sidebarOpen = open != null ? open : sidebar.style.display === 'none';
     sidebar.style.display = state.sidebarOpen ? '' : 'none';
     saveSettings();
+    layoutMobileSheet();
     if (state.sidebarOpen && !state.cues.length) loadCues();
   }
 
@@ -604,6 +622,7 @@
     if (panel) panel.remove();
     panel = el('div', 'el-panel');
     panel.id = 'el-panel';
+    if (IS_MOBILE_YT) panel.classList.add('el-mobile');
 
     // 速度列
     const speedRow = el('div', 'el-row');
@@ -662,17 +681,51 @@
     // 標題列：拖曳把手 + 隱藏按鈕
     const header = el('div', 'el-panel-header');
     const title = el('span', 'el-panel-title', 'EchoLoop');
+    title.appendChild(el('span', 'el-version', `v${ECHOLOOP_VERSION}`));
     const hideBtn = el('button', 'el-btn el-close-btn', '✕');
-    hideBtn.title = '隱藏面板（點工具列的 EchoLoop 圖示重新開啟）';
+    hideBtn.title = IS_MOBILE_YT ? '隱藏面板（點右下角浮球重新開啟）' : '隱藏面板（點工具列的 EchoLoop 圖示重新開啟）';
     hideBtn.addEventListener('click', () => togglePanel(false));
     header.append(title, hideBtn);
 
     panel.append(header, speedRow, seekRow, loopRow, subRow);
     document.body.appendChild(panel);
-    makeDraggable(panel, header);
-    applyPanelPos(panel);
+    if (IS_MOBILE_YT) {
+      // 手機版固定在底部，不拖曳；改用浮球重新叫出面板
+      buildFab();
+    } else {
+      makeDraggable(panel, header);
+      applyPanelPos(panel);
+    }
     if (state.panelHidden) panel.style.display = 'none';
     updatePanel();
+    updateFab();
+    layoutMobileSheet();
+  }
+
+  // ---------- 手機版：浮球與 bottom sheet 排版 ----------
+
+  function buildFab() {
+    if (document.getElementById('el-fab')) return;
+    const fab = el('button', 'el-fab', 'EL');
+    fab.id = 'el-fab';
+    fab.title = '開啟 EchoLoop 面板';
+    fab.addEventListener('click', () => togglePanel(true));
+    document.body.appendChild(fab);
+  }
+
+  function updateFab() {
+    const fab = document.getElementById('el-fab');
+    if (fab) fab.style.display = state.panelHidden ? '' : 'none';
+  }
+
+  // 手機版字幕抽屜疊在面板上方：把 bottom 撐到面板高度
+  function layoutMobileSheet() {
+    if (!IS_MOBILE_YT) return;
+    const sidebar = document.getElementById('el-sidebar');
+    if (!sidebar) return;
+    const panel = document.getElementById('el-panel');
+    const h = panel && !state.panelHidden ? panel.offsetHeight : 0;
+    sidebar.style.bottom = `${h}px`;
   }
 
   function applyPanelPos(panel) {
@@ -714,7 +767,9 @@
     state.panelHidden = show != null ? !show : !state.panelHidden;
     panel.style.display = state.panelHidden ? 'none' : '';
     saveSettings();
-    if (!state.panelHidden) applyPanelPos(panel);
+    if (!state.panelHidden && !IS_MOBILE_YT) applyPanelPos(panel);
+    updateFab();
+    layoutMobileSheet();
     toast(state.panelHidden ? '面板已隱藏' : '面板已開啟');
   }
 
@@ -790,7 +845,17 @@
   }
 
   function setupForWatchPage() {
-    waitFor(getVideo, (video) => {
+    // SPA 切換影片時 <video> 元素會被重用、立刻可得，但 player response 可能還是上一部的；
+    // 等 videoId 對上再初始化（最多等 8 秒，超過就照舊進行，避免 API 缺席時整個不啟動）
+    const startedAt = Date.now();
+    waitFor(() => {
+      const video = getVideo();
+      if (!video) return null;
+      const prVid = getPlayerResponse()?.videoDetails?.videoId;
+      const urlVid = getVideoId();
+      if (prVid && urlVid && prVid !== urlVid && Date.now() - startedAt < 8000) return null;
+      return video;
+    }, (video) => {
       wireVideo(video);
       buildPanel();
       buildSidebar();
@@ -818,13 +883,39 @@
     } else {
       if (panel) panel.remove();
       if (sidebar) sidebar.remove();
+      const fab = document.getElementById('el-fab');
+      if (fab) fab.remove();
     }
+  }
+
+  // 手機版（m.youtube.com）沒有 yt-navigate-finish，用 history hook + popstate 偵測 SPA 導航。
+  // URL 沒變就不觸發，避免 pushState/replaceState 重複呼叫造成重建。
+  function installMobileNavigationHooks() {
+    let lastNavUrl = location.href;
+    const check = () => {
+      if (location.href === lastNavUrl) return;
+      lastNavUrl = location.href;
+      onNavigate();
+    };
+    for (const method of ['pushState', 'replaceState']) {
+      const orig = history[method];
+      history[method] = function (...args) {
+        const result = orig.apply(this, args);
+        check();
+        return result;
+      };
+    }
+    window.addEventListener('popstate', check);
   }
 
   loadSettings();
   installNetworkHooks();
   document.addEventListener('keydown', onKeyDown, true);
-  document.addEventListener('yt-navigate-finish', onNavigate);
+  if (IS_MOBILE_YT) {
+    installMobileNavigationHooks();
+  } else {
+    document.addEventListener('yt-navigate-finish', onNavigate);
+  }
   if (isWatchPage()) setupForWatchPage();
 
   // 給 background（工具列圖示）呼叫的面板開關

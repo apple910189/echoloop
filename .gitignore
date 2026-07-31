@@ -7,5 +7,11 @@ token.json
 .tmp/*
 !.tmp/.gitkeep
 
+# 打包產物（tools/build_userscript.py 可重新產生）
+dist/
+
+# xcodegen 產生（ios/project.yml 是唯一真相）
+ios/EchoLoop.xcodeproj/
+
 # 系統雜項
 .DS_Store

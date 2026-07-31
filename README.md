@@ -21,6 +21,7 @@ YouTube 原生播放器對精聽的不足：
 
 - **呈現方式：瀏覽器外掛（WebExtension）**，理由見下方評估
 - 裝置：桌面 + 手機都要，但**手機端後補**（第二階段再評估）
+- **手機端（2026-07-30）：iPhone，走 userscript 路線**（Safari + 免費 Userscripts app），不建原生 app、不用 Xcode 打包，理由見「手機端」一節
 - 影片來源：直接在 YouTube 上操作，**不採用**先下載到本地的流程
 - 專案名稱：EchoLoop（資料夾 `echoloop`）
 
@@ -98,12 +99,81 @@ Chrome MV3 extension，位於 `extension/`，content script 以 MAIN world 注�
 - 設定（速度、跳轉秒數、側欄開關、面板位置/顯示）存 youtube.com 的 `localStorage`，跨影片保留
 - 限制：速度由 EchoLoop 接管後，YouTube 原生速度選單會被覆寫；全螢幕時面板/側欄不可見（MVP 先不處理）；Shorts 頁不啟用
 
-手機端（第二階段）：屆時依手機系統選 Firefox for Android 或 Safari Web Extension 路線。
+## 手機端最終路線：iOS App（WKWebView 殼，2026-07-30）
+
+userscript 路線實測放棄：Userscripts app 的目錄設定、iCloud 同步、通用連結劫持到 YouTube app 等安裝摩擦太多（詳見下方「userscript 路線」一節的踩坑紀錄，程式碼與打包腳本保留）。改為**自建 iOS app**：
+
+- **架構：WKWebView 專屬瀏覽器殼**（`ios/`）——app 直接載 m.youtube.com，登入一次 Google 帳號後 cookie 保留，訂閱/播放清單就是本人帳號的真實 YouTube；用 `WKUserScript` 注入 `dist/echoloop.user.js`（單一程式碼源不變：改功能只改 `extension/`，重跑打包腳本再 build）
+- 不用 YouTube Data API（拿不到觀看紀錄/稍後觀看，還要 OAuth 審核）、不自抽串流（ToS + 對抗成本）——全原生方案再次否決
+- 簽名：先用免費 Apple ID（7 天過期需接 Mac 重裝），好用再升級 $99/年
+- 已知風險：Google 可能擋內嵌 WebView 登入（`disallowed_useragent`），已用 Safari UA 偽裝繞過；若仍被擋，備援是先在 app 內走一次「用網頁登入」流程或改 `ASWebAuthenticationSession` 取 cookie
+
+### iOS App 開發流程
+
+```bash
+python3 tools/build_userscript.py   # 更新注入腳本（並同步版本號：單一來源是 content.js 的 ECHOLOOP_VERSION）
+cd ios && xcodegen                  # 產生 EchoLoop.xcodeproj（project.yml 是唯一真相，Team/scheme/icon 都在裡面）
+open EchoLoop.xcodeproj             # Xcode：接 iPhone → Run
+```
+
+App icon 由 `tools/make_app_icon.py` 產生（需 Pillow，venv 安裝），輸出到 `ios/EchoLoop/Assets.xcassets/`；要換設計改腳本重跑即可。
+
+iPhone 第一次裝要在 設定 → 一般 → VPN 與裝置管理 信任開發者憑證；免費簽名每 7 天重裝一次。
+
+## userscript 路線（已放棄，紀錄保留，2026-07-30）
+
+### 路線決策
+
+- **採用：userscript**。`tools/build_userscript.py` 把 `extension/content.js` + `content.css` 打包成 `dist/echoloop.user.js`，用 App Store 免費的 **Userscripts** app 裝進 iOS Safari。免 Xcode、免上架、更新只要換檔案。
+- 不採用 Safari Web Extension（Xcode 打包）：需 Mac + Xcode，個人側載還有免費帳號 7 天過期或 $99/年的負擔。
+- 不採用原生 app：WebView/IFrame API 版就是已否決的方案 B（速度檔位、字幕代抓都不滿足）；NewPipe 式自抽串流功能雖全，但維護成本高（YouTube 對抗）、違反 ToS、iOS 側載難，維持「過度工程」的原判斷。
+
+### 單一程式碼源
+
+content.js 只有一份，內部以 `IS_MOBILE_YT`（`location.hostname === 'm.youtube.com'`）分歧：
+
+- **可直接沿用**（2026-07-30 已驗證：手機版 watch 頁的 player root 也是 `#movie_player`、載同一支 player JS、HTML 內嵌 `ytInitialPlayerResponse` 含 `captionTracks`）：`getVideo()`、`getPlayerResponse()`、變速/快進退/A-B 循環、字幕雙路線（含網路攔截）
+- **手機版適配**：
+  - 進度條 A/B 標記：選擇器候選清單依序嘗試（`.ytp-progress-bar` → `.progress-bar-line` → `[class*="ProgressBarLine"]` → `.progress-bar`），都找不到就退化為只在面板顯示 A/B 時間
+  - SPA 導航：手機版沒有 `yt-navigate-finish`（已驗證 HTML 無此事件），改 hook `history.pushState/replaceState` + `popstate`，URL 變了才觸發
+  - SPA 切影片時 `<video>` 會被重用，初始化前先等 player response 的 videoId 跟上 URL（最多 8 秒），避免抓到上一部的字幕軌
+  - 觸控 UI：面板變成底部固定大按鈕列（tap target ≥ 44px、輸入框 16px 防 iOS 自動縮放）；字幕側欄變成疊在面板上方的 bottom sheet（40vh）；面板隱藏時右下角有浮球（EL）重新叫出；停用拖曳，鍵盤快捷鍵無鍵盤自然不觸發
+
+### iPhone 安裝
+
+注意：Userscripts app（v1.5.0+）**不會自動建立 iCloud 資料夾**，預設用「我的 iPhone 上」的本機資料夾；要跨裝置同步得自己建 iCloud 資料夾並在 app 裡指定（2026-07-30 踩過：在 iCloud 裡找不到資料夾就是這個原因）。
+
+1. `python3 tools/build_userscript.py` 產出 `dist/echoloop.user.js`
+2. Mac：在 iCloud Drive 根目錄建 `Userscripts` 資料夾，把 `dist/echoloop.user.js` 複製進去（路徑 `~/Library/Mobile Documents/com~apple~CloudDocs/Userscripts/`）
+3. iPhone 從 App Store 安裝 **Userscripts**（免費、開源）
+4. 打開 Userscripts app → 「Set Userscripts Directory / 變更目錄」→ 檔案選擇器裡選 iCloud Drive 的 `Userscripts` 資料夾
+5. 設定 → Safari → 延伸功能（iOS 18 為 設定 → App → Safari → 延伸功能）→ 啟用 Userscripts，網站權限對 youtube.com 選「允許」
+6. iPhone 檔案 app 裡對 `echoloop.user.js` 長按 → 「保留下載項目」，避免 iCloud 自動釋出檔案（iOS 18 / macOS 15 的已知坑）
+7. Safari 開任一 YouTube 影片頁（m.youtube.com），底部應出現 EchoLoop 面板；沒出現就點網址列 aA（或拼圖圖示）→ Userscripts 看腳本有沒有被偵測到
+
+**坑：點 YouTube 連結會被劫到 YouTube app**（iOS 通用連結，2026-07-30 踩過）：
+
+- 一次性修正：**長按**任一 YouTube 連結 → 選「打開」（非「在 YouTube 中打開」），iOS 會記住此網域改用 Safari
+- 日常入口：Safari 網址列手動輸入 `m.youtube.com`（手動輸入不觸發通用連結），再「加入主畫面」當固定入口；站內點影片是 SPA 導航，不會跳 app
+- 想恢復 app 行為：開網頁後點頂部「在 App 中打開」橫幅
+
+### 實機驗證 checklist（待跑）
+
+- [ ] Userscripts 有注入且在頁面 JS 環境（Safari 桌面接 iPhone 檢查 `window.__echoloop` 存在）
+- [ ] **playbackRate 實際範圍**：iOS WebKit 對極端值（0.1x、>2x）可能鉗制或靜音——最大未知數，實測後把真實可用範圍記回這裡
+- [ ] A-B 循環精度、逐句字幕抓取（POT token 攔截路線在手機上是否同樣有效）
+- [ ] 觸控面板可用性（單手、直式）、字幕 bottom sheet 捲動
+- [ ] 切換影片（SPA 導航）後功能仍正常
+- [ ] 進度條 A/B 標記是否有找到可用的容器（沒有也不影響核心功能）
+
+備援：若 Userscripts 拿不到頁面 JS 環境，退回 Safari「切換為桌面版網站」讓 DOM 與桌面一致；再不行才評估 Xcode 打包路線。
 
 ## 目錄結構（WAT 框架）
 
 ```
 .tmp/           # 暫存與中間檔案（可隨時重新產生）
+extension/      # Chrome MV3 外掛（content.js 也是 userscript 的單一程式碼源）
+dist/           # 打包產物（echoloop.user.js，由 tools/build_userscript.py 產生）
 tools/          # 確定性執行的腳本
 workflows/      # 定義做什麼、怎麼做的 Markdown SOP
 ```

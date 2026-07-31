@@ -1,0 +1,34 @@
+name: EchoLoop
+options:
+  bundleIdPrefix: com.samc
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  EchoLoop:
+    type: application
+    platform: iOS
+    sources:
+      - path: EchoLoop
+      # 單一程式碼源：注入的就是 tools/build_userscript.py 的產物，
+      # 改功能只改 extension/，重跑打包腳本再 build app 即可
+      - path: ../dist/echoloop.user.js
+        buildPhase: resources
+    scheme: {}   # 產生共用 scheme，xcodegen 重跑時才不會遺失
+    info:
+      path: EchoLoop/Info.plist
+      properties:
+        CFBundleDisplayName: EchoLoop
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.samc.echoloop
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.9"
+        # 個人 Team（免費 Apple ID），寫在這裡讓 xcodegen 重新產生專案時不會洗掉 Xcode 裡設的簽名
+        DEVELOPMENT_TEAM: AYT7S7KMDF
+        CODE_SIGN_STYLE: Automatic
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

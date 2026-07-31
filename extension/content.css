@@ -35,6 +35,14 @@
   color: #3ea6ff;
 }
 
+.el-version {
+  font-weight: 400;
+  font-size: 10px;
+  letter-spacing: 0;
+  color: #888;
+  margin-left: 5px;
+}
+
 .el-row {
   display: flex;
   align-items: center;
@@ -243,4 +251,117 @@
   color: #999;
   font-size: 13px;
   text-align: center;
+}
+
+/* ---------- 手機版（m.youtube.com，.el-mobile 由 content.js 加上） ---------- */
+
+/* 面板：底部固定的大按鈕列 */
+#el-panel.el-mobile {
+  left: 0;
+  right: 0;
+  bottom: 0;
+  border-radius: 12px 12px 0 0;
+  border-left: none;
+  border-right: none;
+  border-bottom: none;
+  padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
+  gap: 8px;
+  font-size: 16px;
+}
+
+#el-panel.el-mobile .el-panel-header {
+  cursor: default; /* 手機版不拖曳 */
+}
+
+#el-panel.el-mobile .el-row {
+  gap: 8px;
+}
+
+#el-panel.el-mobile .el-btn {
+  min-height: 44px; /* iOS 建議的最小 tap target */
+  min-width: 44px;
+  flex: 1 0 auto;
+  font-size: 16px;
+  padding: 6px 10px;
+}
+
+#el-panel.el-mobile .el-close-btn {
+  flex: 0 0 auto;
+  min-height: 32px;
+  min-width: 44px;
+}
+
+#el-panel.el-mobile .el-label {
+  font-size: 14px;
+}
+
+#el-panel.el-mobile .el-speed-val {
+  min-width: 60px;
+  font-size: 16px;
+}
+
+#el-panel.el-mobile .el-sec-input {
+  width: 56px;
+  min-height: 40px;
+  font-size: 16px; /* <16px 時 iOS 聚焦輸入框會自動縮放頁面 */
+}
+
+#el-panel.el-mobile .el-loop-status {
+  font-size: 14px;
+}
+
+/* 浮球：面板隱藏時重新叫出的入口 */
+.el-fab {
+  position: fixed;
+  right: 12px;
+  bottom: calc(84px + env(safe-area-inset-bottom));
+  z-index: 3000;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: rgba(20, 20, 20, 0.92);
+  color: #3ea6ff;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  font-family: "Roboto", "Noto Sans TC", sans-serif;
+  font-size: 13px;
+  font-weight: 700;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.4);
+  cursor: pointer;
+}
+
+/* 字幕：bottom sheet（bottom 由 content.js 依面板高度動態設定，疊在面板上方） */
+#el-sidebar.el-mobile {
+  left: 0;
+  right: 0;
+  top: auto;
+  bottom: 0;
+  width: 100%;
+  height: 40vh;
+  border-left: none;
+  border-top: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 12px 12px 0 0;
+}
+
+#el-sidebar.el-mobile .el-sidebar-header {
+  padding: 10px 12px;
+}
+
+#el-sidebar.el-mobile .el-btn {
+  min-height: 36px;
+  min-width: 44px;
+}
+
+#el-sidebar.el-mobile .el-track-select {
+  min-height: 36px;
+  font-size: 14px;
+}
+
+#el-sidebar.el-mobile .el-cue {
+  padding: 10px 14px;
+  font-size: 15px;
+}
+
+#el-sidebar.el-mobile .el-cue-loop {
+  min-height: 32px;
+  min-width: 40px;
 }
