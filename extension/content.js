@@ -6,12 +6,13 @@
   window.__echoloopLoaded = true;
 
   // 版本號單一來源：tools/build_userscript.py 會從這裡讀取並同步 manifest.json 與 userscript 頭
-  const ECHOLOOP_VERSION = '0.4.0';
+  const ECHOLOOP_VERSION = '0.4.1';
   const STORAGE_KEY = 'echoloop-settings';
   const SPEED_MIN = 0.1;
   const SPEED_MAX = 4.0;
-  const SEEK_MIN = 1;
+  const SEEK_MIN = 0.5;
   const SEEK_MAX = 30;
+  const SEEK_STEP = 0.5;  // 跳轉秒數的最小間隔：0.5, 1, 1.5, 2, …
   // m.youtube.com（手機版頁面，經 userscript 注入）：player root 同樣是 #movie_player、
   // 同一支 player JS，但控制列 DOM、導航事件與操作方式（觸控）不同
   const IS_MOBILE_YT = location.hostname === 'm.youtube.com';
@@ -43,7 +44,7 @@
       const s = JSON.parse(raw);
       if (typeof s.enabled === 'boolean') state.enabled = s.enabled;
       if (typeof s.speed === 'number') state.speed = clamp(s.speed, SPEED_MIN, SPEED_MAX);
-      if (typeof s.seekSec === 'number') state.seekSec = clamp(Math.round(s.seekSec), SEEK_MIN, SEEK_MAX);
+      if (typeof s.seekSec === 'number') state.seekSec = normalizeSeekSec(s.seekSec);
       if (typeof s.sidebarOpen === 'boolean') state.sidebarOpen = s.sidebarOpen;
       if (typeof s.autoScroll === 'boolean') state.autoScroll = s.autoScroll;
       if (typeof s.panelHidden === 'boolean') state.panelHidden = s.panelHidden;
@@ -161,13 +162,28 @@
     if (!video) return;
     const dur = Number.isFinite(video.duration) ? video.duration : Infinity;
     video.currentTime = clamp(video.currentTime + delta, 0, dur);
-    toast(`${delta > 0 ? '快進' : '快退'} ${Math.abs(delta)}s`);
+    toast(`${delta > 0 ? '快進' : '快退'} ${fmtSeekSec(Math.abs(delta))}s`);
   }
 
-  function setSeekSec(v) {
-    state.seekSec = clamp(Math.round(v) || SEEK_MIN, SEEK_MIN, SEEK_MAX);
+  // 對齊到 SEEK_STEP 的格線（0.5, 1, 1.5, …）並夾在合法範圍內
+  function normalizeSeekSec(v) {
+    if (!Number.isFinite(v)) return SEEK_MIN;
+    return clamp(Math.round(v / SEEK_STEP) * SEEK_STEP, SEEK_MIN, SEEK_MAX);
+  }
+
+  function fmtSeekSec(v) {
+    return Number.isInteger(v) ? String(v) : v.toFixed(1);
+  }
+
+  function setSeekSec(v, silent = false) {
+    state.seekSec = normalizeSeekSec(v);
     saveSettings();
     updatePanel();
+    if (!silent) toast(`跳轉 ${fmtSeekSec(state.seekSec)}s`);
+  }
+
+  function adjustSeekSec(delta) {
+    setSeekSec(state.seekSec + delta);
   }
 
   // ---------- 循環（A-B 與單句共用檢查邏輯） ----------
@@ -654,8 +670,9 @@
     secInput.type = 'number';
     secInput.min = String(SEEK_MIN);
     secInput.max = String(SEEK_MAX);
-    secInput.title = '快進/快退秒數（1–30）';
-    secInput.addEventListener('change', () => setSeekSec(Number(secInput.value)));
+    secInput.step = String(SEEK_STEP);
+    secInput.title = '快進/快退秒數（0.5–30，每階 0.5；快捷鍵 Q / W）';
+    secInput.addEventListener('change', () => setSeekSec(Number(secInput.value), true));
     const fwd = el('button', 'el-btn', '»');
     fwd.title = '快進（快捷鍵 X）';
     fwd.addEventListener('click', () => seekBy(state.seekSec));
@@ -826,7 +843,7 @@
     const speedVal = document.getElementById('el-speed-val');
     if (speedVal) speedVal.textContent = `${state.speed.toFixed(2)}x`;
     const secInput = document.getElementById('el-sec-input');
-    if (secInput && document.activeElement !== secInput) secInput.value = String(state.seekSec);
+    if (secInput && document.activeElement !== secInput) secInput.value = fmtSeekSec(state.seekSec);
     const loopStatus = document.getElementById('el-loop-status');
     if (loopStatus) {
       if (state.sentenceLoop) {
@@ -863,6 +880,8 @@
       case 'arrowright': seekBy(state.seekSec); break;
       case 'z': seekBy(-state.seekSec); break;
       case 'x': seekBy(state.seekSec); break;
+      case 'q': adjustSeekSec(-SEEK_STEP); break;
+      case 'w': adjustSeekSec(SEEK_STEP); break;
       case 's': setSpeed(state.speed - step); break;
       case 'd': setSpeed(state.speed + step); break;
       case 'r': setSpeed(1); break;
