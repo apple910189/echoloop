@@ -175,6 +175,62 @@ content.js 只有一份，內部以 `IS_MOBILE_YT`（`location.hostname === 'm.y
 
 備援：若 Userscripts 拿不到頁面 JS 環境，退回 Safari「切換為桌面版網站」讓 DOM 與桌面一致；再不行才評估 Xcode 打包路線。
 
+## 版本與分支規範（2026-07-31）
+
+### 原則
+
+`main` 永遠是可以直接安裝來用的狀態。任何開發中的東西都不進 main。
+
+### 分支
+
+超過一兩行的改動就開分支，命名 `feat/…`、`fix/…`、`chore/…`。
+單純的錯字、README 補字可以直接在 main 上做。
+
+**分支上絕對不動版本號。** 這是最容易搞錯的一點：
+
+- tag 需要一個永久的落點，而功能分支合併完就會被刪掉
+- 兩個分支各自改版本號，合併時一定衝突
+- 分支的職責是「做出改變」，發布是另一件事
+
+所以分支只做功能與修正，版本號一律在 main 上動。
+
+### 發布
+
+合併回 main 之後，在 main 上執行：
+
+```sh
+python3 tools/release.py minor      # 或 patch / major / 直接給 0.7.0
+python3 tools/release.py minor -n   # 先預覽
+```
+
+腳本會檢查「在 main、工作區乾淨、版本遞增、tag 未重複」，然後改
+`ECHOLOOP_VERSION`、跑 build 同步 manifest 與 dist、commit 並打上 `vX.Y.Z` tag。
+
+不必每合併一個分支就發一版。可以連續合併幾個分支，累積到一個有意義的段落
+再發布一次。
+
+### 版號怎麼選
+
+| 類型 | 什麼時候 | 例子 |
+|---|---|---|
+| `patch` | 修 bug、prompt 微調，使用者不需要改變任何習慣 | 注音輸入法快捷鍵失效 |
+| `minor` | 新功能，或使用者看得到的行為改變 | 逐句字幕懸停查詞義 |
+| `major` | 破壞性改變，使用者必須重新設定才能用 | 設定格式不相容、金鑰來源改變 |
+
+⚠️ Chrome 要求 manifest 的版本號**必須遞增**，否則使用者端不會更新。
+`release.py` 會擋掉沒有遞增的情況。
+
+### 一次完整的流程
+
+```sh
+git checkout -b feat/whatever
+# ...改東西，過程中不要碰 ECHOLOOP_VERSION...
+git checkout main
+git merge --no-ff feat/whatever
+git branch -d feat/whatever
+python3 tools/release.py minor
+```
+
 ## 目錄結構（WAT 框架）
 
 ```
