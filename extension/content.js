@@ -481,6 +481,51 @@
     return chars > SENT_MAX_CHARS;
   }
 
+  // 切在片語中間會讓兩邊都變成殘句（"…making money because when you in the" ／
+  // "SpaceX IPO perspectives…"），而殘句正是翻譯出錯的來源 —— 模型看到沒頭沒尾的
+  // 半句，很容易自作主張把它跟下一句併起來翻。
+  //
+  // 這條線索在自動字幕上特別關鍵：ASR 片段是首尾相接的（`end` 已被收斂到下一段的
+  // `start`，gap 恆為 0），停頓分數整組一模一樣，少了下面這一項就只剩「從正中間切」
+  // 可用，而正中間幾乎不會剛好是句子邊界。
+  //
+  // 判斷只用兩個詞：切點左邊的最後一個字（冠詞、介系詞、助動詞結尾 = 話還沒講完），
+  // 與右邊的第一個字（連接詞、疑問詞、轉折詞 = 新的子句從這裡開始）。
+  const SENT_DANGLING = new Set((
+    'a an the of to in on at for from with by as and or but nor ' +
+    'is are was were am be been being do does did have has had ' +
+    'will would shall should can could may might must ' +
+    'my your his her its our their some any this that these those ' +
+    'not very too so just about into onto over under than then'
+  ).split(' '));
+
+  const SENT_CLAUSE_OPEN = new Set((
+    'and but so because when while if although though unless since until ' +
+    'what how why where who which that whether ' +
+    'then now well also however therefore anyway besides meanwhile ' +
+    'let okay ok yeah right look listen'
+  ).split(' '));
+
+  const SENT_DANGLE_PENALTY = 0.5;   // 折算成「等同這麼多秒的停頓」
+  const SENT_OPEN_BONUS = 0.25;
+
+  function lastWord(text) {
+    const m = String(text || '').toLowerCase().match(/([a-z']+)[^a-z']*$/);
+    return m ? m[1] : '';
+  }
+
+  function firstWord(text) {
+    const m = String(text || '').toLowerCase().match(/^[^a-z']*([a-z']+)/);
+    return m ? m[1] : '';
+  }
+
+  function boundaryScore(left, right) {
+    let s = 0;
+    if (SENT_DANGLING.has(lastWord(left.text))) s -= SENT_DANGLE_PENALTY;
+    if (SENT_CLAUSE_OPEN.has(firstWord(right.text))) s += SENT_OPEN_BONUS;
+    return s;
+  }
+
   // 從內部最大停頓處切開。停頓相同時取比較靠近中點的位置，
   // 免得把一長串等距的片段切成「一片 + 一大塊」。
   function splitLongGroup(group, out) {
@@ -490,7 +535,7 @@
     for (let i = 0; i < group.length - 1; i++) {
       const gap = group[i + 1].start - group[i].end;
       const balance = 1 - Math.abs((i + 1) / group.length - 0.5) * 2;   // 0–1，中點最高
-      const score = gap + balance * 0.15;
+      const score = gap + balance * 0.15 + boundaryScore(group[i], group[i + 1]);
       if (score > bestScore) { bestScore = score; best = i; }
     }
     splitLongGroup(group.slice(0, best + 1), out);

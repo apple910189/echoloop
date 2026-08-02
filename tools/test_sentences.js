@@ -111,6 +111,42 @@ check('切在換氣停頓處', out.every((c) => {
   return first % 5 === 0 && last % 5 === 4;
 }), out.map(c => c.text.slice(0, 40)));
 
+// 自動字幕的片段是首尾相接的（parseJson3 把 end 收斂到下一段的 start），停頓
+// 分數整組都是 0 —— 這時唯一的線索就是切點兩邊的字。切在冠詞、介系詞、助動詞
+// 後面會留下 "…when you in the" 這種殘句，翻譯時模型會把它跟下一句併起來翻，
+// 整批譯文從那裡開始往前錯一格。
+console.log('沒有停頓可用時，切點要避開片語中間');
+out = mergeIntoSentences([
+  { start: 0, end: 2.0, text: 'so we will talk about the abundance in a' },
+  { start: 2.0, end: 4.2, text: 'second but just a very prosaic matter' },
+  { start: 4.2, end: 5.8, text: 'how are your companies going to be' },
+  { start: 5.8, end: 8.0, text: 'making money because when you in the' },
+  { start: 8.0, end: 10.5, text: 'SpaceX IPO perspectives it it looked as' },
+  { start: 10.5, end: 12.3, text: 'though the overwhelming amount of the' },
+  { start: 12.3, end: 14.2, text: 'revenue would be coming from AI from' },
+  { start: 14.2, end: 17.1, text: 'Grock really it will not be transporting' },
+  { start: 17.1, end: 19.9, text: 'things to space as SpaceX is now doing.' },
+]);
+check('有被切開', out.length > 1, out.length);
+// 這一整段從頭到尾只有最後一個句點，一定得切；重點是切在哪。舊的評分只看停頓，
+// 停頓全是 0 就退化成「從正中間切」，正中間剛好落在 "when you in the | SpaceX"。
+check('不切在 "in the | SpaceX" 這種片語中間',
+  out.every(c => !/\bin the$/.test(c.text.trim())),
+  out.map(c => c.text));
+check('第一刀切在子句邊界（matter ｜ how）',
+  out[0].text.endsWith('prosaic matter') && out[1].text.startsWith('how are your'),
+  out.map(c => c.text));
+// 這段話裡每一個候選切點都結束在虛詞上，挑不出乾淨的邊界，只能挑最不差的 ——
+// 但至少不會再出現「話講到一半被截斷、後面還接得下去」那種最糟的切法。
+check('文字沒有遺漏也沒有重複',
+  out.map(c => c.text).join(' ') ===
+    'so we will talk about the abundance in a second but just a very prosaic matter ' +
+    'how are your companies going to be making money because when you in the ' +
+    'SpaceX IPO perspectives it it looked as though the overwhelming amount of the ' +
+    'revenue would be coming from AI from Grock really it will not be transporting ' +
+    'things to space as SpaceX is now doing.',
+  out.map(c => c.text));
+
 console.log('一句結束在字幕段落中間 → 段落本身要被切開');
 out = mergeIntoSentences([
   { start: 0, end: 4, text: 'and then he left the room. Nobody said' },
