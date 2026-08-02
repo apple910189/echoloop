@@ -85,6 +85,36 @@ const TRANS_SYSTEM =
   '(5) 專有名詞用慣用中文譯名；沒有慣用譯名就保留原文。\n' +
   '(6) 自動字幕可能沒有標點或有辨識錯誤，依上下文合理判讀，不要逐字硬翻。';
 
+// 只送一句時用的精簡版。
+//
+// 上面那份有一半的字在講「不准合併、不准重新編號」—— 那是為了擋批次翻譯的整批
+// 錯位（見 README「模型把索引重新編號」），對只有一行的請求完全沒有作用：一句話
+// 沒有下一句可以併，索引也沒有重編的餘地。
+//
+// 但成本的分攤方式剛好相反：批次 25 句只付一次固定開銷，單句每點一次都要重付。
+// 實測那幾條規則值 300 tokens/次 —— 批次一整部影片只多花 $0.007，單句路徑卻是
+// 每句都付，佔了單句成本的三成。所以這裡把用不到的部分拿掉。
+//
+// 「依上下文合理判讀」那一條要成立，單句請求就得真的有上下文可看：批次一次收
+// 25 句連續對話，單句原本只收孤零零一行，那條規則等於空話。所以改成連前後各一句
+// 一起送、但只翻中間那一句 —— 多花約 45 tokens（固定開銷的 7%），換回批次本來就
+// 享有的語境。代名詞指誰、省略的主詞是什麼、半句話接的是什麼，靠的都是這個。
+// 標記不能用「>>」：YouTube 的自動字幕本身就用它標換人講話
+//（「>> I'm doing a lot of building」），撞在一起模型會分不清要翻哪一行。
+const TRANS_MARK = '【翻這行】';
+
+const TRANS_SYSTEM_ONE =
+  '你是英語學習輔助工具。使用者會給你一小段連續的英文字幕，其中一行標了「' + TRANS_MARK + '」。' +
+  '請只把那一行翻成自然的台灣繁體中文，回一筆，索引原封不動抄回來。規則：\n' +
+  '(1) 沒有標記的行只是前後文，用來幫你判讀語境，**不要翻也不要回**。' +
+  '原文裡的「>>」是字幕本身標換人講話用的，與這個標記無關。\n' +
+  '(2) 口語就翻成口語，不要書面化；語氣詞、俚語照原意翻。\n' +
+  '(3) 只回譯文，不要附原文、不要註解、不要拼音、不要解釋文法。\n' +
+  '(4) 專有名詞用慣用中文譯名；沒有慣用譯名就保留原文。\n' +
+  '(5) 自動字幕可能沒有標點或有辨識錯誤，依上下文合理判讀，不要逐字硬翻。\n' +
+  '(6) 那一行可能只是半句話（被切在片語中間），就照這半句翻，不要自己補完後半 ——' +
+  '後半在下一行，是下一句的事。';
+
 const TRANS_SCHEMA = {
   type: 'object',
   properties: {
@@ -241,15 +271,29 @@ function requestGloss(entries) {
   });
 }
 
+const clean = (s) => String(s || '').replace(/\s+/g, ' ').slice(0, 600);
+
 // items: [{ i, text }] → items: [{ i, t }]
+//
+// 單句時 item 還可以帶 before / after（前後各一句原文）：那兩行只當語境送出去，
+// 不標索引也不要求翻譯，模型靠它們判斷代名詞指誰、省略的主詞是什麼。
 function requestTranslate(items) {
+  const one = items.length === 1;
+  // 注意 clean() 會把 \t 一起壓成空白，所以只能用在句子本身，不能套在組好的行上
+  const payload = one
+    ? [
+      items[0].before && clean(items[0].before),
+      `${TRANS_MARK}\t${items[0].i}\t${clean(items[0].text)}`,
+      items[0].after && clean(items[0].after),
+    ].filter(Boolean).join('\n')
+    : items.map(e => `${e.i}\t${clean(e.text)}`).join('\n');
   return callClaude({
-    system: TRANS_SYSTEM,
+    system: one ? TRANS_SYSTEM_ONE : TRANS_SYSTEM,
     schema: TRANS_SCHEMA,
     // 一句中文約 60 個 token；抓 160 留餘裕，免得整批被 max_tokens 截斷 ——
     // 截斷會讓 JSON 解析失敗，整批的錢就白花了
     maxTokens: Math.min(MAX_TOKENS, 300 + items.length * 160),
-    payload: items.map(e => `${e.i}\t${(e.text || '').replace(/\s+/g, ' ').slice(0, 600)}`).join('\n'),
+    payload,
   });
 }
 

@@ -1297,7 +1297,17 @@
     if (blocked) { showTrans(row, blocked, true); return; }
 
     transState.pending.add(h);
-    const res = await callBridge({ type: 'translate', items: [{ i: 0, text: cue.text }] });
+    // 前後各一句一起送當語境（不翻它們）—— 批次一次收 25 句連續對話本來就有這個，
+    // 單句只送一行的話「依上下文判讀」那條規則等於空話。多約 45 tokens。
+    const res = await callBridge({
+      type: 'translate',
+      items: [{
+        i: 0,
+        text: cue.text,
+        before: state.cues[index - 1]?.text || '',
+        after: state.cues[index + 1]?.text || '',
+      }],
+    });
     transState.pending.delete(h);
     const live = row.isConnected;
 
