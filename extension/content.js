@@ -33,7 +33,6 @@
     panelCollapsed: false,// 標題列眼睛鈕的收合：面板縮成一顆 EL 圓鈕
     panelPos: null,       // {left, top}，null 表示用預設右下角
     miniPos: null,        // EL 圓鈕的位置（收合當下眼睛鈕所在的位置）
-    miniPinned: false,    // 圓鈕被手動拖過：從此不再跟著面板跑
     sidebarPos: null,     // 字幕視窗被拖離右側後的 {left, top, width, height}
     sidebarWidth: null,   // 貼齊右側時的寬度（左緣把手調的）
     rafId: null,
@@ -60,7 +59,6 @@
       if (typeof s.glossDailyCap === 'number') state.glossDailyCap = clamp(s.glossDailyCap, 0, 10000);
       if (isPoint(s.panelPos)) state.panelPos = s.panelPos;
       if (isPoint(s.miniPos)) state.miniPos = s.miniPos;
-      if (typeof s.miniPinned === 'boolean') state.miniPinned = s.miniPinned;
       if (isPoint(s.sidebarPos)) state.sidebarPos = s.sidebarPos;
       if (typeof s.sidebarWidth === 'number') state.sidebarWidth = s.sidebarWidth;
     } catch (e) { /* 設定壞掉就用預設值 */ }
@@ -78,7 +76,6 @@
         panelCollapsed: state.panelCollapsed,
         panelPos: state.panelPos,
         miniPos: state.miniPos,
-        miniPinned: state.miniPinned,
         sidebarPos: state.sidebarPos,
         sidebarWidth: state.sidebarWidth,
         glossEnabled: state.glossEnabled,
@@ -2265,13 +2262,13 @@
           const r = panel.getBoundingClientRect();
           state.panelPos = { left: r.left, top: r.top };
           // 面板搬家了，收合後的圓鈕也要跟著搬 —— 它代表的是這顆眼睛鈕的位置
-          if (!state.miniPinned) state.miniPos = miniAnchor(panel);
+          state.miniPos = miniAnchor(panel);
           saveSettings();
         },
       });
       applyPanelPos(panel);
       // 圓鈕位置只有在面板還看得見時量得到，所以趁隱藏之前先補上
-      if (!state.miniPos && !state.miniPinned) state.miniPos = miniAnchor(panel);
+      if (!state.miniPos) state.miniPos = miniAnchor(panel);
     }
     updatePanel();
     applyPanelVisibility();
@@ -2426,14 +2423,22 @@
     layoutMobileSheet();
   }
 
-  // 標題列眼睛鈕的收合：面板縮成一顆 EL 圓鈕，停在眼睛鈕原本的位置
+  // 標題列眼睛鈕的收合：面板縮成一顆 EL 圓鈕，停在眼睛鈕原本的位置。
+  //
+  // 面板與圓鈕是同一個東西的兩種樣子，位置必須是同一個點（＝那顆眼睛鈕的中心）：
+  // 收起來時圓鈕接手面板算出來的點，展開時面板反過來對齊圓鈕現在的點。
+  // 少了任何一個方向，搬過之後就會各跑各的。
   function collapsePanel(collapse) {
     const panel = document.getElementById('el-panel');
     if (!panel) return;
     const next = collapse != null ? collapse : !state.panelCollapsed;
     // 收起來之前先量一次：面板要看得到才量得到眼睛鈕在哪
-    if (next && !state.panelCollapsed && !state.miniPinned && panel.style.display !== 'none') {
+    if (next && !state.panelCollapsed && panel.style.display !== 'none') {
       state.miniPos = miniAnchor(panel);
+    }
+    // 展開回來：面板要出現在圓鈕現在待的地方，而不是它上次被拖到的地方
+    if (!next && state.panelCollapsed && !IS_MOBILE_YT) {
+      alignPanelToMini(panel);
     }
     state.panelCollapsed = next;
     state.panelHidden = false;  // 圓鈕點下去要看得到面板，別被整體隱藏擋住
@@ -2467,6 +2472,26 @@
     return { left: p.right - MINI_SIZE, top: p.top };
   }
 
+  // miniAnchor 的反函式：算出「眼睛鈕正好落在圓鈕現在位置」時，面板該擺哪。
+  // 面板得先看得見才量得到（display:none 的元素所有尺寸都是 0），
+  // 但這一整段在同一個 task 裡跑完，畫面不會先閃一下舊位置。
+  function alignPanelToMini(panel) {
+    if (!state.miniPos) return;
+    const wasHidden = panel.style.display === 'none';
+    if (wasHidden) panel.style.display = '';
+    const p = panel.getBoundingClientRect();
+    const btn = panel.querySelector('.el-hide-btn');
+    const b = btn ? btn.getBoundingClientRect() : null;
+    // 眼睛鈕中心相對於面板左上角的位移
+    const dx = b ? (b.left + b.width / 2) - p.left : p.width - MINI_SIZE / 2;
+    const dy = b ? (b.top + b.height / 2) - p.top : MINI_SIZE / 2;
+    state.panelPos = {
+      left: state.miniPos.left + MINI_SIZE / 2 - dx,
+      top: state.miniPos.top + MINI_SIZE / 2 - dy,
+    };
+    if (wasHidden) panel.style.display = 'none';
+  }
+
   function updateMini() {
     if (IS_MOBILE_YT) return;
     const show = state.enabled && state.panelCollapsed && !state.panelHidden
@@ -2481,13 +2506,11 @@
       mini.id = 'el-mini';
       mini.title = '點一下展開面板；按住可拖走';
       mini.addEventListener('click', () => collapsePanel(false));
-      // 圓鈕自己就是拖曳把手。手動搬過之後就釘住，不再跟著面板跑 ——
-      // 使用者把它挪開通常正是因為原位置擋到東西。
+      // 圓鈕自己就是拖曳把手；搬到哪，展開後的面板就跟到哪（見 alignPanelToMini）
       makeDraggable(mini, mini, {
         onDrop: () => {
           const r = mini.getBoundingClientRect();
           state.miniPos = { left: r.left, top: r.top };
-          state.miniPinned = true;
           saveSettings();
         },
       });
@@ -2496,6 +2519,12 @@
     const pos = clampPos(state.miniPos || { left: window.innerWidth - MINI_SIZE - 12, top: 80 }, MINI_SIZE);
     mini.style.left = `${pos.left}px`;
     mini.style.top = `${pos.top}px`;
+    // 被夾回畫面內（例如視窗縮小）就以夾過的為準，否則展開時面板會照著
+    // 圓鈕「看起來不在」的舊座標定位
+    if (!state.miniPos || pos.left !== state.miniPos.left || pos.top !== state.miniPos.top) {
+      state.miniPos = pos;
+      saveSettings();
+    }
   }
 
   function updatePanel() {
