@@ -35,6 +35,7 @@
     miniPos: null,        // EL 圓鈕的位置（收合當下眼睛鈕所在的位置）
     miniPinned: false,    // 圓鈕被手動拖過：從此不再跟著面板跑
     sidebarPos: null,     // 字幕視窗被拖離右側後的 {left, top, width, height}
+    sidebarWidth: null,   // 貼齊右側時的寬度（左緣把手調的）
     rafId: null,
     activeCueIndex: -1,
     glossEnabled: true,   // 本地常用字表不需要 API key，所以預設開啟
@@ -61,6 +62,7 @@
       if (isPoint(s.miniPos)) state.miniPos = s.miniPos;
       if (typeof s.miniPinned === 'boolean') state.miniPinned = s.miniPinned;
       if (isPoint(s.sidebarPos)) state.sidebarPos = s.sidebarPos;
+      if (typeof s.sidebarWidth === 'number') state.sidebarWidth = s.sidebarWidth;
     } catch (e) { /* 設定壞掉就用預設值 */ }
   }
 
@@ -78,6 +80,7 @@
         miniPos: state.miniPos,
         miniPinned: state.miniPinned,
         sidebarPos: state.sidebarPos,
+        sidebarWidth: state.sidebarWidth,
         glossEnabled: state.glossEnabled,
         glossDailyCap: state.glossDailyCap,
       }));
@@ -1906,8 +1909,16 @@
     list.addEventListener('mouseleave', () => { cancelHover(); hideGloss(); });
 
     sidebar.append(header, tools, list);
+    if (!IS_MOBILE_YT) {
+      // 貼齊右側時用左緣的把手調寬度（浮動時改用右下角那顆角，可同時改寬高）
+      const grip = el('div', 'el-sidebar-grip');
+      grip.title = '拖曳調整字幕欄寬度';
+      grip.addEventListener('pointerdown', (e) => onGripDown(e, sidebar));
+      sidebar.appendChild(grip);
+    }
     document.body.appendChild(sidebar);
     if (!IS_MOBILE_YT) {
+      applyDockedWidth(sidebar);
       makeDraggable(sidebar, header, { onGrab: floatSidebar, onDrop: saveSidebarBox });
       // 雙擊標題列回到貼齊右側的原樣 —— 拖遠了不必自己慢慢喬回去
       header.addEventListener('dblclick', (e) => {
@@ -1951,7 +1962,40 @@
     }
     state.sidebarPos = null;
     saveSettings();
+    applyDockedWidth(sidebar);   // 貼回去之後仍用使用者自己調過的寬度
     toast('字幕已回到右側');
+  }
+
+  const SIDEBAR_MIN_W = 240;
+
+  function sidebarMaxWidth() {
+    return Math.max(SIDEBAR_MIN_W, Math.min(900, window.innerWidth - 120));
+  }
+
+  function applyDockedWidth(sidebar) {
+    if (sidebar.classList.contains('el-floating')) return;
+    if (!state.sidebarWidth) return;
+    sidebar.style.width = `${clamp(state.sidebarWidth, SIDEBAR_MIN_W, sidebarMaxWidth())}px`;
+  }
+
+  // 左緣把手：貼齊右側時只改寬度（右邊是釘死的，所以往左拖 = 變寬）
+  function onGripDown(e, sidebar) {
+    if (sidebar.classList.contains('el-floating')) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = sidebar.getBoundingClientRect().width;
+    const onMove = (ev) => {
+      const w = clamp(startW - (ev.clientX - startX), SIDEBAR_MIN_W, sidebarMaxWidth());
+      sidebar.style.width = `${w}px`;
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      state.sidebarWidth = sidebar.getBoundingClientRect().width;
+      saveSettings();
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
   }
 
   function applySidebarBox(sidebar) {
@@ -2683,6 +2727,7 @@
       if (panel && panel.style.display !== 'none') applyPanelPos(panel);
       const sidebar = document.getElementById('el-sidebar');
       if (sidebar && sidebar.classList.contains('el-floating')) applySidebarBox(sidebar);
+      else if (sidebar) applyDockedWidth(sidebar);
       updateMini();
     }, 200);
   });
