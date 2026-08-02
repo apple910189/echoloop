@@ -346,7 +346,140 @@
         cues[i].end = Math.min(cues[i].end, cues[i + 1].start);
       }
     }
-    return cues;
+    return mergeIntoSentences(cues);
+  }
+
+  // ---------- 逐句切分：把 timedtext 的時間片段併成「一句話」 ----------
+  //
+  // YouTube 的字幕事件是按「一行字幕顯示多久」切的（約 1–3 秒），跟句子邊界
+  // 沒有關係 —— 精聽時想循環的是一句話，不是一行。這裡做兩遍：
+  //   1. 以句尾標點或明顯停頓切段（有標點的人工字幕在這一步就對齊句子）
+  //   2. 太長的段落再從內部「最大停頓」處遞迴切開
+  // 第 2 步是為了自動字幕（ASR）：它整支影片一個標點都沒有，唯一的句子線索
+  // 就是說話者的換氣停頓。
+
+  const SENT_GAP_SEC = 0.9;     // 停頓超過這麼久，視為換一句
+  const SENT_MAX_SEC = 12;      // 一句最長秒數，超過就從內部最大停頓切開
+  const SENT_MAX_CHARS = 200;   // 一句最長字元數（同上）
+
+  // 句點結尾但其實沒結束的常見縮寫。少收一個的代價只是兩句被併成一句，
+  // 比把 "Mr. Smith" 切成兩句好。
+  const ABBREV = new Set((
+    'mr mrs ms dr prof sr jr st vs etc inc ltd co dept est approx fig no vol ' +
+    'gen gov lt sgt capt rep sen ave blvd al'
+  ).split(' '));
+
+  function isSentenceEnd(text) {
+    const t = String(text || '').trim();
+    if (!t) return false;
+    const core = t.replace(/["'”’)\]]+$/, '');   // 允許句尾標點後接引號或括號
+    const last = core.slice(-1);
+    if ('!?…。！？'.includes(last)) return true;
+    if (last !== '.') return false;
+    // 以句點結尾：排掉縮寫（Mr.）、單字母縮寫（J.）與帶點的縮寫（U.S. / e.g.）
+    const tail = (core.match(/[A-Za-z.]+\.$/) || [''])[0].slice(0, -1).toLowerCase();
+    if (!tail) return true;                      // 句點前不是英文字（"in 1985."）
+    if (tail.length === 1 || tail.includes('.')) return false;
+    return !ABBREV.has(tail);
+  }
+
+  // 一段字幕中間就結束一句的情況（"…he left. Then I"）。只靠原始邊界併不出
+  // 正確的句子，所以先在標點處把這一段切開，時間依字元位置線性內插
+  // （同一段字幕內語速視為固定，誤差是零點幾秒，兩端各留一點餘裕吸收）。
+  const SENT_MIN_CHARS = 8;      // 切點左邊至少要這麼長，免得在段落開頭切出碎片
+  const SENT_SPLIT_PAD = 0.12;   // 內插邊界的容錯，避免循環時吃掉頭尾的音
+
+  function sentenceBreaks(text) {
+    const out = [];
+    const re = /[.!?…。！？]+["'”’)\]]*\s+/g;
+    let m;
+    while ((m = re.exec(text))) {
+      const cut = m.index + m[0].length;     // 下一句從這裡開始
+      // 右邊不設下限：切剩的尾巴會與後面的段落併成下一句，不會單獨留著
+      if (cut < SENT_MIN_CHARS) continue;
+      if (isSentenceEnd(text.slice(0, cut))) out.push(cut);
+    }
+    return out;
+  }
+
+  function splitCueAtSentences(cue) {
+    const dur = cue.end - cue.start;
+    if (dur < 0.6) return [cue];
+    const breaks = sentenceBreaks(cue.text);
+    if (!breaks.length) return [cue];
+
+    const parts = [];
+    let from = 0;
+    for (const cut of breaks.concat(cue.text.length)) {
+      const text = cue.text.slice(from, cut).trim();
+      if (text) {
+        const at = (pos, pad) => clamp(cue.start + dur * (pos / cue.text.length) + pad, cue.start, cue.end);
+        parts.push({
+          start: from === 0 ? cue.start : at(from, -SENT_SPLIT_PAD),
+          end: cut >= cue.text.length ? cue.end : at(cut, SENT_SPLIT_PAD),
+          text,
+        });
+      }
+      from = cut;
+    }
+    return parts;
+  }
+
+  function joinCues(group) {
+    return {
+      start: group[0].start,
+      end: group[group.length - 1].end,
+      text: group.map(c => c.text).join(' ').replace(/\s+/g, ' ').trim(),
+    };
+  }
+
+  function tooLong(group) {
+    const dur = group[group.length - 1].end - group[0].start;
+    if (dur > SENT_MAX_SEC) return true;
+    let chars = group.length - 1;   // 併起來時每段之間會多一個空白
+    for (const c of group) chars += c.text.length;
+    return chars > SENT_MAX_CHARS;
+  }
+
+  // 從內部最大停頓處切開。停頓相同時取比較靠近中點的位置，
+  // 免得把一長串等距的片段切成「一片 + 一大塊」。
+  function splitLongGroup(group, out) {
+    if (group.length < 2 || !tooLong(group)) { out.push(group); return; }
+    let best = 0;
+    let bestScore = -Infinity;
+    for (let i = 0; i < group.length - 1; i++) {
+      const gap = group[i + 1].start - group[i].end;
+      const balance = 1 - Math.abs((i + 1) / group.length - 0.5) * 2;   // 0–1，中點最高
+      const score = gap + balance * 0.15;
+      if (score > bestScore) { bestScore = score; best = i; }
+    }
+    splitLongGroup(group.slice(0, best + 1), out);
+    splitLongGroup(group.slice(best + 1), out);
+  }
+
+  function mergeIntoSentences(rawCues) {
+    if (!rawCues.length) return rawCues;
+
+    // 先把「一句結束在段落中間」的段落切開，之後所有邊界都是可用的切點
+    const cues = [];
+    for (const c of rawCues) for (const p of splitCueAtSentences(c)) cues.push(p);
+
+    const groups = [];
+    let cur = [];
+    for (let i = 0; i < cues.length; i++) {
+      cur.push(cues[i]);
+      const next = cues[i + 1];
+      const gap = next ? next.start - cues[i].end : Infinity;
+      if (!next || isSentenceEnd(cues[i].text) || gap >= SENT_GAP_SEC) {
+        groups.push(cur);
+        cur = [];
+      }
+    }
+    if (cur.length) groups.push(cur);
+
+    const split = [];
+    for (const g of groups) splitLongGroup(g, split);
+    return split.map(joinCues);
   }
 
   function getVideoId() {
