@@ -447,7 +447,10 @@
 
   function trackLabel(t) {
     const name = t.name?.simpleText || t.name?.runs?.map(r => r.text).join('') || t.languageCode;
-    return t.kind === 'asr' ? `${name}（自動）` : name;
+    if (t.kind !== 'asr') return name;
+    // YouTube 給的名稱有時候已經標了（「英文 (自動產生)」），再加一次會變成
+    // 「英文 (自動產生)（自動）」。介面語言不是中英文時它不會標，所以還是要補。
+    return /自動|auto/i.test(name) ? name : `${name}（自動）`;
   }
 
   function parseJson3(data) {
