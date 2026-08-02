@@ -33,6 +33,7 @@
     panelCollapsed: false,// 標題列眼睛鈕的收合：面板縮成一顆 EL 圓鈕
     panelPos: null,       // {left, top}，null 表示用預設右下角
     miniPos: null,        // EL 圓鈕的位置（收合當下眼睛鈕所在的位置）
+    miniPinned: false,    // 圓鈕被手動拖過：從此不再跟著面板跑
     sidebarPos: null,     // 字幕視窗被拖離右側後的 {left, top, width, height}
     rafId: null,
     activeCueIndex: -1,
@@ -58,6 +59,7 @@
       if (typeof s.glossDailyCap === 'number') state.glossDailyCap = clamp(s.glossDailyCap, 0, 10000);
       if (isPoint(s.panelPos)) state.panelPos = s.panelPos;
       if (isPoint(s.miniPos)) state.miniPos = s.miniPos;
+      if (typeof s.miniPinned === 'boolean') state.miniPinned = s.miniPinned;
       if (isPoint(s.sidebarPos)) state.sidebarPos = s.sidebarPos;
     } catch (e) { /* 設定壞掉就用預設值 */ }
   }
@@ -74,6 +76,7 @@
         panelCollapsed: state.panelCollapsed,
         panelPos: state.panelPos,
         miniPos: state.miniPos,
+        miniPinned: state.miniPinned,
         sidebarPos: state.sidebarPos,
         glossEnabled: state.glossEnabled,
         glossDailyCap: state.glossDailyCap,
@@ -2218,13 +2221,13 @@
           const r = panel.getBoundingClientRect();
           state.panelPos = { left: r.left, top: r.top };
           // 面板搬家了，收合後的圓鈕也要跟著搬 —— 它代表的是這顆眼睛鈕的位置
-          state.miniPos = miniAnchor(panel);
+          if (!state.miniPinned) state.miniPos = miniAnchor(panel);
           saveSettings();
         },
       });
       applyPanelPos(panel);
       // 圓鈕位置只有在面板還看得見時量得到，所以趁隱藏之前先補上
-      if (!state.miniPos) state.miniPos = miniAnchor(panel);
+      if (!state.miniPos && !state.miniPinned) state.miniPos = miniAnchor(panel);
     }
     updatePanel();
     applyPanelVisibility();
@@ -2291,8 +2294,9 @@
   // onDrop 在放開後跑，由呼叫端決定要記住什麼
   function makeDraggable(node, handle, { onGrab, onDrop } = {}) {
     handle.addEventListener('pointerdown', (e) => {
-      // 點到控制項不算拖曳（字幕視窗的標題列上有字幕軌選單與「跟隨」勾選框）
-      if (e.target.closest('button, select, input, label')) return;
+      // 點到控制項不算拖曳（字幕視窗的標題列上有字幕軌選單與「跟隨」勾選框）。
+      // 把手自己是按鈕時（EL 圓鈕）不算在內，否則它永遠拖不動。
+      if (e.target !== handle && e.target.closest('button, select, input, label')) return;
       e.preventDefault();
       const startX = e.clientX;
       const startY = e.clientY;
@@ -2318,7 +2322,13 @@
       const onUp = () => {
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
-        if (moving && onDrop) onDrop(node);
+        if (!moving) return;
+        // 放開後瀏覽器還會補一個 click（EL 圓鈕本身就是拖曳把手，
+        // 不擋的話拖完就順便展開了）。吃掉這一個就好，所以 once + 立刻拆掉。
+        const swallow = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
+        node.addEventListener('click', swallow, { capture: true, once: true });
+        setTimeout(() => node.removeEventListener('click', swallow, true), 0);
+        if (onDrop) onDrop(node);
       };
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
@@ -2378,7 +2388,7 @@
     if (!panel) return;
     const next = collapse != null ? collapse : !state.panelCollapsed;
     // 收起來之前先量一次：面板要看得到才量得到眼睛鈕在哪
-    if (next && !state.panelCollapsed && panel.style.display !== 'none') {
+    if (next && !state.panelCollapsed && !state.miniPinned && panel.style.display !== 'none') {
       state.miniPos = miniAnchor(panel);
     }
     state.panelCollapsed = next;
@@ -2425,8 +2435,18 @@
     if (!mini) {
       mini = el('button', 'el-mini', 'EL');
       mini.id = 'el-mini';
-      mini.title = '展開 EchoLoop 面板';
+      mini.title = '點一下展開面板；按住可拖走';
       mini.addEventListener('click', () => collapsePanel(false));
+      // 圓鈕自己就是拖曳把手。手動搬過之後就釘住，不再跟著面板跑 ——
+      // 使用者把它挪開通常正是因為原位置擋到東西。
+      makeDraggable(mini, mini, {
+        onDrop: () => {
+          const r = mini.getBoundingClientRect();
+          state.miniPos = { left: r.left, top: r.top };
+          state.miniPinned = true;
+          saveSettings();
+        },
+      });
       document.body.appendChild(mini);
     }
     const pos = clampPos(state.miniPos || { left: window.innerWidth - MINI_SIZE - 12, top: 80 }, MINI_SIZE);
