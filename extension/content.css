@@ -316,6 +316,24 @@
 }
 
 
+/* 成本提醒：黃色而不是紅色 —— 這是「有更划算的做法」，不是錯誤 */
+.el-trans-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  background: rgba(255, 200, 80, 0.1);
+  border-bottom: 1px solid rgba(255, 200, 80, 0.25);
+  font-size: 11px;
+  line-height: 1.6;
+  color: #f0d9a8;
+}
+
+.el-trans-hint .el-hint-text {
+  flex: 1 1 100%;
+}
+
 .el-cue-list {
   flex: 1;
   overflow-y: auto;

@@ -1093,7 +1093,7 @@
   // 之前就先付掉。翻過的句子存進擴充功能空間，重看、重新整理、換影片再回來，
   // 點「譯」都是讀快取，不會再打 API。
 
-  // 一次送幾句。批次的省錢效果來自「system prompt + schema 這 734 個 token 只付
+  // 一次送幾句。批次的省錢效果來自「system prompt + schema 這 938 個 token 只付
   // 一次」，所以句數愈多愈划算 —— 但省幅收斂得很快：1→25 句省 71%，25 再往上到
   // 無限大也只多省 8%（譯文的 output token 佔成本七成五，那部分省不掉）。代價卻
   // 是線性成長的：一批愈大，逾時或被 max_tokens 截斷時白花的錢愈多，模型要對齊的
@@ -1101,6 +1101,48 @@
   // MAX_TOKENS（300 + 25 × 160 = 4300）之內。
   const TRANS_CHUNK = 25;
   const TRANS_TIMEOUT_MS = 120000;
+
+  // ---------- 翻譯成本模型（用來提醒使用者該按「全部翻譯」了） ----------
+  //
+  // 全部用 /v1/messages/count_tokens（免費）量本專案真正送出的 payload 得到，
+  // 只有 output 是從真實譯文回推的 —— output 要真的生成才知道，量不出來。
+  // 改 prompt 或 schema 就要重量一次（tools/ 底下沒有現成腳本，見 README）。
+  const TRANS_FIX_BATCH_TOK = 938;   // 批次：system prompt + schema，每次請求
+  const TRANS_FIX_ONE_TOK = 836;     // 單句：精簡版 prompt + schema
+  const TRANS_IN_PER_CHAR = 0.30;    // 每個英文字元的 input token
+  const TRANS_OUT_PER_CHAR = 0.381;  // 每個英文字元換算出的中文譯文 output token
+  // 單句會連前後各一句一起送當語境，所以 input 要算三句、output 只算一句
+  const TRANS_ONE_CTX_LINES = 3;
+
+  function transCostUsd(inChars, outChars, fixedTok, reqs) {
+    return (reqs * fixedTok + inChars * TRANS_IN_PER_CHAR) * 1e-6
+      + outChars * TRANS_OUT_PER_CHAR * 5e-6;
+  }
+
+  // 現在這一刻：還沒翻的有幾句、批次翻完要多少錢、一句一句點要多少錢，
+  // 以及「再點幾句就打平」。全部依當下實際剩下的句子算，不是寫死的數字 ——
+  // 句子長度差一倍，打平點就差一截。
+  function transEconomics() {
+    const seen = new Set();
+    let chars = 0;
+    let n = 0;
+    for (const cue of state.cues) {
+      const h = sentHash(cue.text);
+      if (transState.map.has(h) || seen.has(h)) continue;
+      seen.add(h);
+      n++;
+      chars += cue.text.length;
+    }
+    const avg = n ? chars / n : 0;
+    const batchCost = transCostUsd(chars, chars, TRANS_FIX_BATCH_TOK, Math.ceil(n / TRANS_CHUNK));
+    const oneCost = n ? transCostUsd(avg * TRANS_ONE_CTX_LINES, avg, TRANS_FIX_ONE_TOK, 1) : 0;
+    return {
+      remaining: n,
+      batchCost,
+      oneCost,
+      breakEven: oneCost ? Math.round(batchCost / oneCost) : 0,
+    };
+  }
 
   // 每一句配一個「不連號」的編號送出去。
   //
@@ -1160,7 +1202,83 @@
     if (videoCacheKey() !== vkey) return;   // 期間又換了影片
     for (const [h, t] of Object.entries(res.entry.sents)) transState.map.set(h, t);
     markTranslatedRows();
-    updateTransAllBtn();
+    updateTransAllBtn();   // 內含成本提醒的檢查
+  }
+
+  // ---------- 「該按全部翻譯了」的提醒 ----------
+  //
+  // 單句翻譯每點一次都要重付一次固定開銷，批次 25 句只付一次 —— 所以點到某個
+  // 句數之後，一句一句點會比「把整部翻完」還貴。使用者看不到這條曲線，只看到
+  // 「今日 N 次 ≈ $X」，等發現的時候錢已經花掉了。
+  //
+  // 次數存在 localStorage 而不是記憶體：重新整理、隔天再回來繼續點，都要接續
+  // 算下去，不然這個提醒永遠不會觸發（真正會踩到的人正是分很多次慢慢點的人）。
+  const SINGLES_KEY = 'echoloop-trans-singles';
+  const SINGLES_MAX_VIDEOS = 40;
+
+  function readSingles() {
+    try {
+      const all = JSON.parse(localStorage.getItem(SINGLES_KEY) || '{}');
+      return all[videoCacheKey()] || { n: 0, hinted: false };
+    } catch (e) {
+      return { n: 0, hinted: false };
+    }
+  }
+
+  function writeSingles(patch) {
+    try {
+      const all = JSON.parse(localStorage.getItem(SINGLES_KEY) || '{}');
+      const key = videoCacheKey();
+      all[key] = Object.assign({ n: 0, hinted: false }, all[key], patch, { ts: Date.now() });
+      // 只留最近看過的幾部，免得這筆記錄無限長大
+      const keys = Object.keys(all).sort((a, b) => (all[b].ts || 0) - (all[a].ts || 0));
+      const trimmed = {};
+      for (const k of keys.slice(0, SINGLES_MAX_VIDEOS)) trimmed[k] = all[k];
+      localStorage.setItem(SINGLES_KEY, JSON.stringify(trimmed));
+    } catch (e) { /* ignore */ }
+  }
+
+  // 在打平點之前就要講 —— 走到打平點才說「你剛好白花了一份錢」沒有意義。
+  // 抓四成：還有六成的空間可以省，同時也點夠多次了，不會是隨手點兩下就被唸。
+  const SINGLES_HINT_RATIO = 0.4;
+  const SINGLES_HINT_MIN = 15;
+
+  // 從 updateTransAllBtn 呼叫，所以每次譯文狀態變動都會重算一次 —— 便宜的檢查
+  // 要排在前面：transEconomics 會把整部影片的句子重新雜湊一遍，不能每次都跑。
+  function maybeHintTranslateAll() {
+    if (transState.running || !state.cues.length) return;
+    const rec = readSingles();
+    if (rec.hinted || rec.n < SINGLES_HINT_MIN) return;
+    const e = transEconomics();
+    // 剩不到一批，批次也省不了什麼，不必打擾
+    if (e.remaining < TRANS_CHUNK || !e.breakEven) return;
+    if (rec.n < Math.round(e.breakEven * SINGLES_HINT_RATIO)) return;
+    writeSingles({ hinted: true });
+    showTransHint(rec.n, e);
+  }
+
+  // 只講數字，不替使用者決定 —— 一句一句點有它的道理（只卡住幾句、想省錢），
+  // 划不划算要看他接下來還想點幾句，那件事只有他自己知道。
+  function showTransHint(singles, e) {
+    const bar = document.getElementById('el-trans-hint');
+    if (!bar) return;
+    bar.textContent = '';
+    const left = Math.max(0, e.breakEven - singles);
+    bar.append(el('span', 'el-hint-text',
+      `已單句翻譯 ${singles} 句。剩下的 ${e.remaining} 句用「全部翻譯」約 $${e.batchCost.toFixed(3)}，`
+      + `一句一句點約 $${(e.oneCost * e.remaining).toFixed(3)} —— 再點 ${left} 句就打平。`));
+
+    const go = el('button', 'el-btn el-btn-sm', '全部翻譯');
+    go.addEventListener('click', () => { hideTransHint(); translateAll(); });
+    const dismiss = el('button', 'el-btn el-btn-sm el-btn-quiet', '知道了');
+    dismiss.addEventListener('click', hideTransHint);
+    bar.append(go, dismiss);
+    bar.style.display = '';
+  }
+
+  function hideTransHint() {
+    const bar = document.getElementById('el-trans-hint');
+    if (bar) { bar.style.display = 'none'; bar.textContent = ''; }
   }
 
   function videoTitle() {
@@ -1317,6 +1435,8 @@
       return;
     }
     recordUsage(res.usage);
+    // 送出去、也真的付了錢就算一次，不管譯文有沒有用 —— 這個計數器代表的是花費
+    if (videoCacheKey() === vkey) writeSingles({ n: readSingles().n + 1 });
     const t = ((res.items || [])[0]?.t || '').trim();
     if (!t) { if (live) showTrans(row, '（查無譯文）', true); return; }
 
@@ -1354,6 +1474,7 @@
   // 按鈕文字就是「再點一次會發生什麼」，不必另外記狀態
   function updateTransAllBtn() {
     updateClearTransBtn();   // 兩顆都只看 transState，一起更新才不會有一顆是舊的
+    maybeHintTranslateAll();
     const btn = document.getElementById('el-trans-all');
     if (!btn) return;
     if (transState.running) {
@@ -2140,6 +2261,11 @@
     transStatus.id = 'el-trans-status';
     tools.append(transAllBtn, transStatus, transClearBtn);
 
+    // 成本提醒：平常不佔位置，單句點到快划不來時才出現（maybeHintTranslateAll）
+    const transHint = el('div', 'el-trans-hint');
+    transHint.id = 'el-trans-hint';
+    transHint.style.display = 'none';
+
     const list = el('div', 'el-cue-list');
     list.id = 'el-cue-list';
     // 事件委派：不要每個字都綁 listener，一部影片可能有上萬個 span
@@ -2148,7 +2274,7 @@
     list.addEventListener('mouseout', onCueListMouseOut);
     list.addEventListener('mouseleave', () => { cancelHover(); hideGloss(); });
 
-    sidebar.append(header, tools, list);
+    sidebar.append(header, tools, transHint, list);
     if (!IS_MOBILE_YT) {
       // 貼齊右側時用左緣的把手調寬度（浮動時改用右下角那顆角，可同時改寬高）
       const grip = el('div', 'el-sidebar-grip');
