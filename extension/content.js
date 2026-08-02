@@ -925,10 +925,17 @@
   // 之前就先付掉。翻過的句子存進擴充功能空間，重看、重新整理、換影片再回來
   // 都直接顯示，不會再打 API。
 
+  // 一次送幾句。批次的省錢效果來自「system prompt 只付一次」，所以句數愈多
+  // 愈划算；但一批愈大，逾時或截斷時重來的損失也愈大，15 句是兩者的折衷。
+  const TRANS_CHUNK = 15;
+  const TRANS_TIMEOUT_MS = 120000;
+
   const transState = {
     vkey: '',            // 目前對應的「影片|字幕軌」，換了就清空
     map: new Map(),      // 句子雜湊 → 中文譯文
     pending: new Set(),  // 正在查的句子，避免連點重複付錢
+    running: false,      // 全部翻譯進行中
+    runId: 0,            // 換影片或按停止時遞增，跑到一半的批次會自己結束
   };
 
   // 以句子內容（而非索引）當鍵：切句規則之後若調整、或換一條字幕軌，
@@ -960,6 +967,7 @@
     if (videoCacheKey() !== vkey) return;   // 期間又換了影片
     for (const [h, t] of Object.entries(res.entry.sents)) transState.map.set(h, t);
     renderCachedTranslations();
+    updateTransAllBtn();
   }
 
   // 已經付過錢的句子直接顯示 —— 使用者不必再點一次才知道自己翻過。
@@ -1045,6 +1053,149 @@
         .then(() => updateCacheLabel());
     }
     if (live) showTrans(row, t);
+    updateTransAllBtn();
+  }
+
+  // ---------- 全部翻譯 ----------
+
+  function setTransStatus(text) {
+    const node = document.getElementById('el-trans-status');
+    if (node) node.textContent = text || '';
+  }
+
+  // 只數真的譯文：「翻譯中…」「翻譯失敗」那些狀態文字不算，
+  // 否則整批失敗之後按鈕會變成「收起譯文」，等於沒辦法重試
+  function transShownCount() {
+    const listNode = document.getElementById('el-cue-list');
+    return listNode ? listNode.querySelectorAll('.el-cue-trans:not(.el-cue-trans-note)').length : 0;
+  }
+
+  // 按鈕文字就是「再點一次會發生什麼」，不必另外記狀態
+  function updateTransAllBtn() {
+    const btn = document.getElementById('el-trans-all');
+    if (!btn) return;
+    if (transState.running) {
+      btn.textContent = '停止';
+      btn.title = '停止翻譯（已送出的那一批仍會計費）';
+      btn.disabled = false;
+      return;
+    }
+    btn.disabled = !state.cues.length;
+    const allShown = state.cues.length > 0 && transShownCount() >= state.cues.length;
+    btn.textContent = allShown ? '收起譯文' : '全部翻譯';
+    btn.title = allShown
+      ? '收起所有譯文（譯文留在快取裡，再打開不用再花錢）'
+      : '一次翻完整部影片的字幕。批次送出比一句一句點便宜（system prompt 只付一次），但未翻過的句子都會計費';
+  }
+
+  function hideAllTrans() {
+    const listNode = document.getElementById('el-cue-list');
+    if (!listNode) return;
+    listNode.querySelectorAll('.el-cue').forEach(hideTrans);
+    setTransStatus('');
+    updateTransAllBtn();
+  }
+
+  function toggleTranslateAll() {
+    if (transState.running) {           // 執行中 → 停止
+      transState.runId++;
+      transState.running = false;
+      setTransStatus('已停止');
+      updateTransAllBtn();
+      return;
+    }
+    if (!state.cues.length) return;
+    if (transShownCount() >= state.cues.length) { hideAllTrans(); return; }
+    translateAll();
+  }
+
+  async function translateAll() {
+    const listNode = document.getElementById('el-cue-list');
+    if (!listNode) return;
+    const vkey = videoCacheKey();
+    const runId = ++transState.runId;
+    const alive = () => runId === transState.runId && videoCacheKey() === vkey;
+
+    // 先把快取裡有的全部顯示出來 —— 這一段不花錢，也讓使用者馬上看到進度
+    const todo = [];
+    for (const row of listNode.querySelectorAll('.el-cue')) {
+      const cue = state.cues[Number(row.dataset.index)];
+      if (!cue) continue;
+      const h = sentHash(cue.text);
+      const cached = transState.map.get(h);
+      if (cached) { showTrans(row, cached); continue; }
+      todo.push({ row, cue, h });
+    }
+
+    // 同一句在影片裡重複出現（副歌、口頭禪）只送一次
+    const uniq = [];
+    const seen = new Set();
+    for (const t of todo) {
+      if (seen.has(t.h) || transState.pending.has(t.h)) continue;
+      seen.add(t.h);
+      uniq.push(t);
+    }
+    if (!uniq.length) { setTransStatus('全部已翻譯'); updateTransAllBtn(); return; }
+
+    if (!(await probeBridge()) || !alive()) { setTransStatus('此環境不支援翻譯'); return; }
+    const blocked = llmBlockReason();
+    if (blocked) { setTransStatus(blocked); return; }
+
+    transState.running = true;
+    updateTransAllBtn();
+    let done = 0;
+    try {
+      for (let i = 0; i < uniq.length; i += TRANS_CHUNK) {
+        if (!alive()) return;
+        if (!checkDailyCap()) { setTransStatus('已達今日查詢上限'); return; }
+        const chunk = uniq.slice(i, i + TRANS_CHUNK);
+        setTransStatus(`翻譯中… ${done}/${uniq.length}`);
+        chunk.forEach((t) => {
+          transState.pending.add(t.h);
+          if (t.row.isConnected) showTrans(t.row, '翻譯中…', true);
+        });
+
+        const res = await callBridge(
+          { type: 'translate', items: chunk.map((t, n) => ({ i: n, text: t.cue.text })) },
+          TRANS_TIMEOUT_MS,
+        );
+        chunk.forEach(t => transState.pending.delete(t.h));
+        if (!alive()) return;
+
+        if (!res || !res.ok) {
+          handleGlossError(res);
+          setTransStatus(`翻譯失敗（已完成 ${done}/${uniq.length}）`);
+          chunk.forEach((t) => { if (t.row.isConnected) showTrans(t.row, '（翻譯失敗）', true); });
+          return;
+        }
+        recordUsage(res.usage);
+
+        const sents = {};
+        for (const item of res.items || []) {
+          const t = chunk[item.i];
+          const text = (item.t || '').trim();
+          if (!t || !text) continue;
+          transState.map.set(t.h, text);
+          sents[t.h] = text;
+        }
+        // 模型漏掉的索引不能一直卡在「翻譯中…」
+        chunk.forEach((t) => {
+          if (!transState.map.has(t.h) && t.row.isConnected) showTrans(t.row, '（查無譯文）', true);
+        });
+        renderCachedTranslations();   // 重複出現的同一句一併補上
+
+        // 每批各存一次：中途停掉或失敗時，已經付過錢的那幾批不會白花
+        if (Object.keys(sents).length && cacheBackend() === 'ext') {
+          await callBridge({ type: 'transPut', key: vkey, sents }, CACHE_TIMEOUT_MS);
+        }
+        done += chunk.length;
+      }
+      setTransStatus('');
+    } finally {
+      transState.running = false;
+      updateTransAllBtn();
+      updateCacheLabel();
+    }
   }
 
   // ---------- 切詞與過濾（對應 tools/echoloop_text.py） ----------
@@ -1648,6 +1799,15 @@
 
     header.append(title, trackSelect, scrollLabel, closeBtn);
 
+    // 工具列：標題列已經很擠，全部翻譯與進度另起一列
+    const tools = el('div', 'el-sidebar-tools');
+    const transAllBtn = el('button', 'el-btn el-btn-sm', '全部翻譯');
+    transAllBtn.id = 'el-trans-all';
+    transAllBtn.addEventListener('click', toggleTranslateAll);
+    const transStatus = el('span', 'el-trans-status');
+    transStatus.id = 'el-trans-status';
+    tools.append(transAllBtn, transStatus);
+
     const list = el('div', 'el-cue-list');
     list.id = 'el-cue-list';
     // 事件委派：不要每個字都綁 listener，一部影片可能有上萬個 span
@@ -1656,10 +1816,11 @@
     list.addEventListener('mouseout', onCueListMouseOut);
     list.addEventListener('mouseleave', () => { cancelHover(); hideGloss(); });
 
-    sidebar.append(header, list);
+    sidebar.append(header, tools, list);
     document.body.appendChild(sidebar);
     sidebar.style.display = state.sidebarOpen ? '' : 'none';
     refreshTrackSelect();
+    updateTransAllBtn();
     layoutMobileSheet();
   }
 
@@ -1718,6 +1879,7 @@
     listNode.appendChild(frag);
     renderCueLoopState();
     renderCachedTranslations();
+    updateTransAllBtn();
   }
 
   function renderCueLoopState() {

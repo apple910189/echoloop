@@ -206,6 +206,21 @@
   padding: 2px 6px;
 }
 
+/* 側欄工具列：全部翻譯與進度（標題列已經放不下） */
+.el-sidebar-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.el-trans-status {
+  font-size: 11px;
+  color: #999;
+  font-variant-numeric: tabular-nums;
+}
+
 .el-cue-list {
   flex: 1;
   overflow-y: auto;
@@ -491,6 +506,19 @@
 #el-sidebar.el-mobile .el-track-select {
   min-height: 36px;
   font-size: 14px;
+}
+
+#el-sidebar.el-mobile .el-sidebar-tools {
+  padding: 8px 12px;
+}
+
+#el-sidebar.el-mobile #el-trans-all {
+  min-height: 36px;
+  font-size: 14px;
+}
+
+#el-sidebar.el-mobile .el-trans-status {
+  font-size: 13px;
 }
 
 #el-sidebar.el-mobile .el-cue {
