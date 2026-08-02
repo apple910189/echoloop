@@ -33,6 +33,7 @@
     panelCollapsed: false,// 標題列眼睛鈕的收合：面板縮成一顆 EL 圓鈕
     panelPos: null,       // {left, top}，null 表示用預設右下角
     miniPos: null,        // EL 圓鈕的位置（收合當下眼睛鈕所在的位置）
+    sidebarPos: null,     // 字幕視窗被拖離右側後的 {left, top, width, height}
     rafId: null,
     activeCueIndex: -1,
     glossEnabled: true,   // 本地常用字表不需要 API key，所以預設開啟
@@ -57,6 +58,7 @@
       if (typeof s.glossDailyCap === 'number') state.glossDailyCap = clamp(s.glossDailyCap, 0, 10000);
       if (isPoint(s.panelPos)) state.panelPos = s.panelPos;
       if (isPoint(s.miniPos)) state.miniPos = s.miniPos;
+      if (isPoint(s.sidebarPos)) state.sidebarPos = s.sidebarPos;
     } catch (e) { /* 設定壞掉就用預設值 */ }
   }
 
@@ -72,6 +74,7 @@
         panelCollapsed: state.panelCollapsed,
         panelPos: state.panelPos,
         miniPos: state.miniPos,
+        sidebarPos: state.sidebarPos,
         glossEnabled: state.glossEnabled,
         glossDailyCap: state.glossDailyCap,
       }));
@@ -1855,6 +1858,7 @@
     if (IS_MOBILE_YT) sidebar.classList.add('el-mobile');
 
     const header = el('div', 'el-sidebar-header');
+    if (!IS_MOBILE_YT) header.title = '按住拖曳；雙擊回到右側';
     const title = el('span', 'el-sidebar-title', 'EchoLoop 字幕');
 
     const trackSelect = el('select', 'el-track-select');
@@ -1900,10 +1904,73 @@
 
     sidebar.append(header, tools, list);
     document.body.appendChild(sidebar);
+    if (!IS_MOBILE_YT) {
+      makeDraggable(sidebar, header, { onGrab: floatSidebar, onDrop: saveSidebarBox });
+      // 雙擊標題列回到貼齊右側的原樣 —— 拖遠了不必自己慢慢喬回去
+      header.addEventListener('dblclick', (e) => {
+        if (e.target.closest('button, select, input, label')) return;
+        dockSidebar(sidebar);
+      });
+      applySidebarBox(sidebar);
+      // 浮動後可用右下角拉把手改大小，尺寸跟位置一起記住
+      let sizeTimer = null;
+      new ResizeObserver(() => {
+        clearTimeout(sizeTimer);
+        sizeTimer = setTimeout(saveSidebarBox, 300);
+      }).observe(sidebar);
+    }
     sidebar.style.display = state.sidebarOpen ? '' : 'none';
     refreshTrackSelect();
     updateTransAllBtn();
     layoutMobileSheet();
+  }
+
+  // 字幕視窗預設是貼齊右側、滿版高度的側欄；一旦拖動就改成可自由擺放的浮動視窗。
+  // 兩者的差別只在這個 class 與幾個 inline 樣式，狀態靠 state.sidebarPos 記住。
+  function floatSidebar(sidebar) {
+    if (sidebar.classList.contains('el-floating')) return;
+    const r = sidebar.getBoundingClientRect();
+    sidebar.classList.add('el-floating');
+    sidebar.style.width = `${r.width}px`;
+    // 滿版高度的側欄浮起來會高過整個視埠，拖到哪都有一半在畫面外，先縮到 70%
+    sidebar.style.height = `${Math.min(r.height, Math.round(window.innerHeight * 0.7))}px`;
+    sidebar.style.left = `${r.left}px`;
+    sidebar.style.top = `${r.top}px`;
+    sidebar.style.right = 'auto';
+    sidebar.style.bottom = 'auto';
+  }
+
+  function dockSidebar(sidebar) {
+    if (!sidebar.classList.contains('el-floating')) return;
+    sidebar.classList.remove('el-floating');
+    for (const prop of ['left', 'top', 'right', 'bottom', 'width', 'height']) {
+      sidebar.style.removeProperty(prop);
+    }
+    state.sidebarPos = null;
+    saveSettings();
+    toast('字幕已回到右側');
+  }
+
+  function applySidebarBox(sidebar) {
+    const box = state.sidebarPos;
+    if (!box) return;
+    sidebar.classList.add('el-floating');
+    if (box.width) sidebar.style.width = `${box.width}px`;
+    if (box.height) sidebar.style.height = `${box.height}px`;
+    const p = clampPos(box, box.width || sidebar.offsetWidth);
+    sidebar.style.left = `${p.left}px`;
+    sidebar.style.top = `${p.top}px`;
+    sidebar.style.right = 'auto';
+    sidebar.style.bottom = 'auto';
+  }
+
+  function saveSidebarBox() {
+    const sidebar = document.getElementById('el-sidebar');
+    if (!sidebar || !sidebar.classList.contains('el-floating')) return;
+    const r = sidebar.getBoundingClientRect();
+    if (!r.width || !r.height) return;   // 關起來（display:none）時量到的是 0，別把記住的尺寸洗掉
+    state.sidebarPos = { left: r.left, top: r.top, width: r.width, height: r.height };
+    saveSettings();
   }
 
   function refreshTrackSelect() {
@@ -2594,6 +2661,8 @@
       if (IS_MOBILE_YT) return;
       const panel = document.getElementById('el-panel');
       if (panel && panel.style.display !== 'none') applyPanelPos(panel);
+      const sidebar = document.getElementById('el-sidebar');
+      if (sidebar && sidebar.classList.contains('el-floating')) applySidebarBox(sidebar);
       updateMini();
     }, 200);
   });
