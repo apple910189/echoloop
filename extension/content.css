@@ -268,7 +268,13 @@
   font-size: 12px;
 }
 
-/* 已顯示譯文的句子：按鈕點亮，捲動時一眼看得出哪幾句翻過 */
+/* 已經翻過但收著：淡淡點亮，捲動時一眼看得出哪幾句點下去有東西 */
+.el-cue-tr-ready {
+  border-color: #3a6a92;
+  color: #8fc4ea;
+}
+
+/* 正在顯示譯文：實心點亮 */
 .el-cue-tr-on {
   background: #2a4d6e;
   border-color: #3ea6ff;
