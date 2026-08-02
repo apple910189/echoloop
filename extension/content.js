@@ -29,8 +29,11 @@
     trackIndex: -1,
     sidebarOpen: false,
     autoScroll: true,
-    panelHidden: false,
+    panelHidden: false,   // 工具列圖示的整體隱藏（連 EL 圓鈕一起收掉）
+    panelCollapsed: false,// 標題列眼睛鈕的收合：面板縮成一顆 EL 圓鈕
     panelPos: null,       // {left, top}，null 表示用預設右下角
+    miniPos: null,        // EL 圓鈕的位置（收合當下眼睛鈕所在的位置）
+    sidebarPos: null,     // 字幕視窗被拖離右側後的 {left, top, width, height}
     rafId: null,
     activeCueIndex: -1,
     glossEnabled: true,   // 本地常用字表不需要 API key，所以預設開啟
@@ -50,11 +53,12 @@
       if (typeof s.sidebarOpen === 'boolean') state.sidebarOpen = s.sidebarOpen;
       if (typeof s.autoScroll === 'boolean') state.autoScroll = s.autoScroll;
       if (typeof s.panelHidden === 'boolean') state.panelHidden = s.panelHidden;
+      if (typeof s.panelCollapsed === 'boolean') state.panelCollapsed = s.panelCollapsed;
       if (typeof s.glossEnabled === 'boolean') state.glossEnabled = s.glossEnabled;
       if (typeof s.glossDailyCap === 'number') state.glossDailyCap = clamp(s.glossDailyCap, 0, 10000);
-      if (s.panelPos && typeof s.panelPos.left === 'number' && typeof s.panelPos.top === 'number') {
-        state.panelPos = s.panelPos;
-      }
+      if (isPoint(s.panelPos)) state.panelPos = s.panelPos;
+      if (isPoint(s.miniPos)) state.miniPos = s.miniPos;
+      if (isPoint(s.sidebarPos)) state.sidebarPos = s.sidebarPos;
     } catch (e) { /* 設定壞掉就用預設值 */ }
   }
 
@@ -67,11 +71,19 @@
         sidebarOpen: state.sidebarOpen,
         autoScroll: state.autoScroll,
         panelHidden: state.panelHidden,
+        panelCollapsed: state.panelCollapsed,
         panelPos: state.panelPos,
+        miniPos: state.miniPos,
+        sidebarPos: state.sidebarPos,
         glossEnabled: state.glossEnabled,
         glossDailyCap: state.glossDailyCap,
       }));
     } catch (e) { /* ignore */ }
+  }
+
+  // 存起來的座標可能是舊版留下的殘缺物件，缺 left/top 就當沒設定
+  function isPoint(p) {
+    return Boolean(p) && typeof p.left === 'number' && typeof p.top === 'number';
   }
 
   // ---------- 小工具 ----------
@@ -110,6 +122,31 @@
     if (cls) node.className = cls;
     if (text != null) node.textContent = text;
     return node;
+  }
+
+  // 「眼睛加斜線」圖示（同密碼欄位的顯示/隱藏），用 SVG 而不是 emoji：
+  // emoji 在不同系統長得不一樣，而且沒辦法跟著按鈕的文字顏色走
+  const EYE_OFF_PATH = 'M17.94 17.94A10.1 10.1 0 0 1 12 20C5 20 1 12 1 12a18.5 18.5 0 0 1 5.06-5.94'
+    + 'M9.9 4.24A9.1 9.1 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19'
+    + 'm-6.72-1.07a3 3 0 1 1-4.24-4.24';
+
+  function eyeOffIcon() {
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('class', 'el-icon');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    const path = document.createElementNS(NS, 'path');
+    path.setAttribute('d', EYE_OFF_PATH);
+    const line = document.createElementNS(NS, 'line');
+    line.setAttribute('x1', '1'); line.setAttribute('y1', '1');
+    line.setAttribute('x2', '23'); line.setAttribute('y2', '23');
+    svg.append(path, line);
+    return svg;
   }
 
   // ---------- 提示訊息（toast） ----------
@@ -1821,6 +1858,7 @@
     if (IS_MOBILE_YT) sidebar.classList.add('el-mobile');
 
     const header = el('div', 'el-sidebar-header');
+    if (!IS_MOBILE_YT) header.title = '按住拖曳；雙擊回到右側';
     const title = el('span', 'el-sidebar-title', 'EchoLoop 字幕');
 
     const trackSelect = el('select', 'el-track-select');
@@ -1866,10 +1904,73 @@
 
     sidebar.append(header, tools, list);
     document.body.appendChild(sidebar);
+    if (!IS_MOBILE_YT) {
+      makeDraggable(sidebar, header, { onGrab: floatSidebar, onDrop: saveSidebarBox });
+      // 雙擊標題列回到貼齊右側的原樣 —— 拖遠了不必自己慢慢喬回去
+      header.addEventListener('dblclick', (e) => {
+        if (e.target.closest('button, select, input, label')) return;
+        dockSidebar(sidebar);
+      });
+      applySidebarBox(sidebar);
+      // 浮動後可用右下角拉把手改大小，尺寸跟位置一起記住
+      let sizeTimer = null;
+      new ResizeObserver(() => {
+        clearTimeout(sizeTimer);
+        sizeTimer = setTimeout(saveSidebarBox, 300);
+      }).observe(sidebar);
+    }
     sidebar.style.display = state.sidebarOpen ? '' : 'none';
     refreshTrackSelect();
     updateTransAllBtn();
     layoutMobileSheet();
+  }
+
+  // 字幕視窗預設是貼齊右側、滿版高度的側欄；一旦拖動就改成可自由擺放的浮動視窗。
+  // 兩者的差別只在這個 class 與幾個 inline 樣式，狀態靠 state.sidebarPos 記住。
+  function floatSidebar(sidebar) {
+    if (sidebar.classList.contains('el-floating')) return;
+    const r = sidebar.getBoundingClientRect();
+    sidebar.classList.add('el-floating');
+    sidebar.style.width = `${r.width}px`;
+    // 滿版高度的側欄浮起來會高過整個視埠，拖到哪都有一半在畫面外，先縮到 70%
+    sidebar.style.height = `${Math.min(r.height, Math.round(window.innerHeight * 0.7))}px`;
+    sidebar.style.left = `${r.left}px`;
+    sidebar.style.top = `${r.top}px`;
+    sidebar.style.right = 'auto';
+    sidebar.style.bottom = 'auto';
+  }
+
+  function dockSidebar(sidebar) {
+    if (!sidebar.classList.contains('el-floating')) return;
+    sidebar.classList.remove('el-floating');
+    for (const prop of ['left', 'top', 'right', 'bottom', 'width', 'height']) {
+      sidebar.style.removeProperty(prop);
+    }
+    state.sidebarPos = null;
+    saveSettings();
+    toast('字幕已回到右側');
+  }
+
+  function applySidebarBox(sidebar) {
+    const box = state.sidebarPos;
+    if (!box) return;
+    sidebar.classList.add('el-floating');
+    if (box.width) sidebar.style.width = `${box.width}px`;
+    if (box.height) sidebar.style.height = `${box.height}px`;
+    const p = clampPos(box, box.width || sidebar.offsetWidth);
+    sidebar.style.left = `${p.left}px`;
+    sidebar.style.top = `${p.top}px`;
+    sidebar.style.right = 'auto';
+    sidebar.style.bottom = 'auto';
+  }
+
+  function saveSidebarBox() {
+    const sidebar = document.getElementById('el-sidebar');
+    if (!sidebar || !sidebar.classList.contains('el-floating')) return;
+    const r = sidebar.getBoundingClientRect();
+    if (!r.width || !r.height) return;   // 關起來（display:none）時量到的是 0，別把記住的尺寸洗掉
+    state.sidebarPos = { left: r.left, top: r.top, width: r.width, height: r.height };
+    saveSettings();
   }
 
   function refreshTrackSelect() {
@@ -2095,9 +2196,10 @@
       ? '停用 EchoLoop（點右下角浮球重新啟用）'
       : '停用 EchoLoop（點工具列的 EchoLoop 圖示重新啟用）';
     powerBtn.addEventListener('click', () => setEnabled(false));
-    const hideBtn = el('button', 'el-btn el-close-btn', '✕');
-    hideBtn.title = IS_MOBILE_YT ? '隱藏面板（點右下角浮球重新開啟）' : '隱藏面板（點工具列的 EchoLoop 圖示重新開啟）';
-    hideBtn.addEventListener('click', () => togglePanel(false));
+    const hideBtn = el('button', 'el-btn el-close-btn el-hide-btn');
+    hideBtn.appendChild(eyeOffIcon());
+    hideBtn.title = IS_MOBILE_YT ? '收合面板（點右下角浮球展開）' : '收合面板（縮成一顆 EL 圓鈕，點它展開）';
+    hideBtn.addEventListener('click', () => collapsePanel(true));
     const btns = el('div', 'el-panel-btns');
     btns.append(powerBtn, hideBtn);
     header.append(title, btns);
@@ -2111,12 +2213,21 @@
       // 手機版固定在底部，不拖曳；改用浮球重新叫出面板
       buildFab();
     } else {
-      makeDraggable(panel, header);
+      makeDraggable(panel, header, {
+        onDrop: () => {
+          const r = panel.getBoundingClientRect();
+          state.panelPos = { left: r.left, top: r.top };
+          // 面板搬家了，收合後的圓鈕也要跟著搬 —— 它代表的是這顆眼睛鈕的位置
+          state.miniPos = miniAnchor(panel);
+          saveSettings();
+        },
+      });
       applyPanelPos(panel);
+      // 圓鈕位置只有在面板還看得見時量得到，所以趁隱藏之前先補上
+      if (!state.miniPos) state.miniPos = miniAnchor(panel);
     }
-    if (state.panelHidden) panel.style.display = 'none';
     updatePanel();
-    updateFab();
+    applyPanelVisibility();
     layoutMobileSheet();
   }
 
@@ -2130,7 +2241,7 @@
       if (!state.enabled) {
         setEnabled(true);
       } else {
-        togglePanel(true);
+        showPanel();
       }
     });
     document.body.appendChild(fab);
@@ -2140,8 +2251,9 @@
   function updateFab() {
     const fab = document.getElementById('el-fab');
     if (!fab) return;
-    // 停用時浮球保留（變灰）當作重新啟用的入口；啟用時只在面板隱藏時顯示
-    fab.style.display = (!state.enabled || state.panelHidden) ? '' : 'none';
+    // 停用時浮球保留（變灰）當作重新啟用的入口；啟用時只在面板收起時顯示
+    const away = state.panelHidden || state.panelCollapsed;
+    fab.style.display = (!state.enabled || away) ? '' : 'none';
     fab.classList.toggle('el-fab-off', !state.enabled);
     fab.title = state.enabled ? '開啟 EchoLoop 面板' : '啟用 EchoLoop';
   }
@@ -2152,37 +2264,61 @@
     const sidebar = document.getElementById('el-sidebar');
     if (!sidebar) return;
     const panel = document.getElementById('el-panel');
-    const h = panel && !state.panelHidden ? panel.offsetHeight : 0;
-    sidebar.style.bottom = `${h}px`;
+    const shown = panel && !state.panelHidden && !state.panelCollapsed;
+    sidebar.style.bottom = `${shown ? panel.offsetHeight : 0}px`;
+  }
+
+  // 拖曳後的落點：不要求整個視窗都在畫面內（字幕視窗可能比視埠還高，
+  // 那樣會幾乎不能動），只保證還抓得回來 —— 至少留 80px 寬與整條標題列。
+  function clampPos(pos, width) {
+    const keep = Math.min(width, 80);   // 小東西（EL 圓鈕）不必留 80px
+    return {
+      left: clamp(pos.left, Math.min(0, keep - width), Math.max(0, window.innerWidth - keep)),
+      top: clamp(pos.top, 0, Math.max(0, window.innerHeight - 40)),
+    };
   }
 
   function applyPanelPos(panel) {
     if (!state.panelPos) return;
-    panel.style.left = `${clamp(state.panelPos.left, 0, Math.max(0, window.innerWidth - 80))}px`;
-    panel.style.top = `${clamp(state.panelPos.top, 0, Math.max(0, window.innerHeight - 40))}px`;
+    const p = clampPos(state.panelPos, panel.offsetWidth);
+    panel.style.left = `${p.left}px`;
+    panel.style.top = `${p.top}px`;
     panel.style.right = 'auto';
     panel.style.bottom = 'auto';
   }
 
-  function makeDraggable(panel, handle) {
+  // onGrab 在量尺寸之前跑（字幕視窗要先切成浮動視窗），
+  // onDrop 在放開後跑，由呼叫端決定要記住什麼
+  function makeDraggable(node, handle, { onGrab, onDrop } = {}) {
     handle.addEventListener('pointerdown', (e) => {
-      if (e.target.closest('button')) return; // 點到按鈕不算拖曳
+      // 點到控制項不算拖曳（字幕視窗的標題列上有字幕軌選單與「跟隨」勾選框）
+      if (e.target.closest('button, select, input, label')) return;
       e.preventDefault();
-      const rect = panel.getBoundingClientRect();
-      const offsetX = e.clientX - rect.left;
-      const offsetY = e.clientY - rect.top;
+      const startX = e.clientX;
+      const startY = e.clientY;
+      let rect = node.getBoundingClientRect();
+      // 真的移動了才算拖曳：在標題列上單純點一下（或雙擊）不該讓字幕視窗浮起來
+      let moving = false;
       const onMove = (ev) => {
-        panel.style.left = `${clamp(ev.clientX - offsetX, 0, window.innerWidth - rect.width)}px`;
-        panel.style.top = `${clamp(ev.clientY - offsetY, 0, window.innerHeight - rect.height)}px`;
-        panel.style.right = 'auto';
-        panel.style.bottom = 'auto';
+        if (!moving) {
+          if (Math.abs(ev.clientX - startX) < 3 && Math.abs(ev.clientY - startY) < 3) return;
+          moving = true;
+          if (onGrab) onGrab(node);
+          rect = node.getBoundingClientRect();   // onGrab 可能改了尺寸
+        }
+        const p = clampPos({
+          left: rect.left + (ev.clientX - startX),
+          top: rect.top + (ev.clientY - startY),
+        }, rect.width);
+        node.style.left = `${p.left}px`;
+        node.style.top = `${p.top}px`;
+        node.style.right = 'auto';
+        node.style.bottom = 'auto';
       };
       const onUp = () => {
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
-        const r = panel.getBoundingClientRect();
-        state.panelPos = { left: r.left, top: r.top };
-        saveSettings();
+        if (moving && onDrop) onDrop(node);
       };
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
@@ -2201,7 +2337,7 @@
       clearLoop(true);
       const video = getVideo();
       if (video) video.playbackRate = 1; // 還原原生速度，YouTube 速度選單恢復可用
-      for (const id of ['el-panel', 'el-sidebar']) {
+      for (const id of ['el-panel', 'el-sidebar', 'el-mini']) {
         const node = document.getElementById(id);
         if (node) node.remove();
       }
@@ -2216,16 +2352,86 @@
     }
   }
 
+  // 工具列圖示的整體開關：連收合後的 EL 圓鈕一起收掉/放回來
   function togglePanel(show) {
     const panel = document.getElementById('el-panel');
     if (!panel) return;
     state.panelHidden = show != null ? !show : !state.panelHidden;
-    panel.style.display = state.panelHidden ? 'none' : '';
     saveSettings();
-    if (!state.panelHidden && !IS_MOBILE_YT) applyPanelPos(panel);
-    updateFab();
+    applyPanelVisibility();
     layoutMobileSheet();
-    toast(state.panelHidden ? '面板已隱藏' : '面板已開啟');
+    toast(state.panelHidden ? 'EchoLoop 已隱藏' : 'EchoLoop 已顯示');
+  }
+
+  // 不管是「整體隱藏」還是「收合成圓鈕」，一律把面板叫回來
+  function showPanel() {
+    state.panelHidden = false;
+    state.panelCollapsed = false;
+    saveSettings();
+    applyPanelVisibility();
+    layoutMobileSheet();
+  }
+
+  // 標題列眼睛鈕的收合：面板縮成一顆 EL 圓鈕，停在眼睛鈕原本的位置
+  function collapsePanel(collapse) {
+    const panel = document.getElementById('el-panel');
+    if (!panel) return;
+    const next = collapse != null ? collapse : !state.panelCollapsed;
+    // 收起來之前先量一次：面板要看得到才量得到眼睛鈕在哪
+    if (next && !state.panelCollapsed && panel.style.display !== 'none') {
+      state.miniPos = miniAnchor(panel);
+    }
+    state.panelCollapsed = next;
+    state.panelHidden = false;  // 圓鈕點下去要看得到面板，別被整體隱藏擋住
+    saveSettings();
+    applyPanelVisibility();
+    layoutMobileSheet();
+  }
+
+  // 面板 / EL 圓鈕 / 手機浮球三者的顯示狀態一次算完，避免各處各判斷一次而不同步
+  function applyPanelVisibility() {
+    const panel = document.getElementById('el-panel');
+    const show = !state.panelHidden && !state.panelCollapsed;
+    if (panel) {
+      panel.style.display = show ? '' : 'none';
+      if (show && !IS_MOBILE_YT) applyPanelPos(panel);
+    }
+    updateMini();
+    updateFab();
+  }
+
+  // 收合後的 EL 圓鈕（桌面版；手機版用右下角的浮球）
+  const MINI_SIZE = 34;
+
+  function miniAnchor(panel) {
+    const btn = panel.querySelector('.el-hide-btn');
+    if (btn) {
+      const r = btn.getBoundingClientRect();
+      return { left: r.left + r.width / 2 - MINI_SIZE / 2, top: r.top + r.height / 2 - MINI_SIZE / 2 };
+    }
+    const p = panel.getBoundingClientRect();
+    return { left: p.right - MINI_SIZE, top: p.top };
+  }
+
+  function updateMini() {
+    if (IS_MOBILE_YT) return;
+    const show = state.enabled && state.panelCollapsed && !state.panelHidden
+      && document.getElementById('el-panel');
+    let mini = document.getElementById('el-mini');
+    if (!show) {
+      if (mini) mini.remove();
+      return;
+    }
+    if (!mini) {
+      mini = el('button', 'el-mini', 'EL');
+      mini.id = 'el-mini';
+      mini.title = '展開 EchoLoop 面板';
+      mini.addEventListener('click', () => collapsePanel(false));
+      document.body.appendChild(mini);
+    }
+    const pos = clampPos(state.miniPos || { left: window.innerWidth - MINI_SIZE - 12, top: 80 }, MINI_SIZE);
+    mini.style.left = `${pos.left}px`;
+    mini.style.top = `${pos.top}px`;
   }
 
   function updatePanel() {
@@ -2413,7 +2619,7 @@
     if (isWatchPage()) {
       initPage();
     } else {
-      for (const id of ['el-panel', 'el-sidebar', 'el-fab', 'el-gloss']) {
+      for (const id of ['el-panel', 'el-sidebar', 'el-fab', 'el-mini', 'el-gloss']) {
         const node = document.getElementById(id);
         if (node) node.remove();
       }
@@ -2447,6 +2653,19 @@
   // capture listener 依「註冊順序」觸發，若 YouTube 先在 document 註冊並呼叫
   // stopImmediatePropagation，掛在 document 上的我們就永遠收不到事件。
   window.addEventListener('keydown', onKeyDown, true);
+  // 視窗縮小後，記住的座標可能整個落到畫面外，重新夾一次才抓得回來
+  let resizeTimer = null;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      if (IS_MOBILE_YT) return;
+      const panel = document.getElementById('el-panel');
+      if (panel && panel.style.display !== 'none') applyPanelPos(panel);
+      const sidebar = document.getElementById('el-sidebar');
+      if (sidebar && sidebar.classList.contains('el-floating')) applySidebarBox(sidebar);
+      updateMini();
+    }, 200);
+  });
   if (IS_MOBILE_YT) {
     installMobileNavigationHooks();
   } else {
@@ -2477,5 +2696,5 @@
   }
 
   // 除錯用
-  window.__echoloop = { state, loadCues, setSpeed, togglePanel, setEnabled, debugKeys };
+  window.__echoloop = { state, loadCues, setSpeed, togglePanel, collapsePanel, setEnabled, debugKeys };
 })();

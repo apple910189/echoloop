@@ -48,6 +48,42 @@
   gap: 4px;
 }
 
+/* 標題列的圖示鈕（收合＝眼睛加斜線）：尺寸跟著文字走，顏色用 currentColor */
+.el-icon {
+  width: 1.15em;
+  height: 1.15em;
+  display: block;
+}
+
+.el-hide-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* 收合後的 EL 圓鈕：停在面板原本那顆眼睛鈕的位置，點一下把面板叫回來 */
+.el-mini {
+  position: fixed;
+  z-index: 3000;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: rgba(20, 20, 20, 0.92);
+  color: #3ea6ff;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  font-family: "Roboto", "Noto Sans TC", sans-serif;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.4);
+  cursor: pointer;
+  user-select: none;
+}
+
+.el-mini:hover {
+  background: rgba(40, 40, 40, 0.95);
+}
+
 /* 停用狀態的浮球：變灰，作為重新啟用入口 */
 .el-fab.el-fab-off {
   color: #888;
@@ -166,12 +202,31 @@
   flex-direction: column;
 }
 
+/* 被拖離右側後：變成可自由擺放、可拉大小的浮動視窗（left/top/width/height 走 inline） */
+.el-sidebar.el-floating {
+  right: auto;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 8px;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
+  min-width: 240px;
+  min-height: 160px;
+  max-width: 100vw;
+  overflow: hidden;   /* resize 需要 overflow 不是 visible */
+  resize: both;
+}
+
 .el-sidebar-header {
   display: flex;
   align-items: center;
   gap: 6px;
   padding: 8px 10px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  cursor: move;       /* 拖曳把手 */
+  user-select: none;  /* 拖曳時不要順便選到標題文字 */
+}
+
+#el-sidebar.el-mobile .el-sidebar-header {
+  cursor: default;    /* 手機版是 bottom sheet，不拖曳 */
 }
 
 .el-sidebar-title {

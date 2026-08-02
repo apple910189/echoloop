@@ -223,8 +223,17 @@ background.js 的 `MAX_TOKENS`）。
 
 ### 面板操作
 
-- 點**工具列的 EchoLoop 圖示**一鍵開關面板（面板右上角 ✕ 也可隱藏）
-- 按住面板標題列可**拖曳**到任意位置，位置會記住
+- 點**工具列的 EchoLoop 圖示**＝**整體**顯示/隱藏（連收合後的圓鈕一起收掉）
+- 面板右上角的 **👁‍🗨 眼睛加斜線**鈕＝**收合**：面板縮成一顆 **EL 圓鈕**，就停在那顆眼睛鈕原本的位置；點圓鈕展開回面板
+- 按住面板標題列可**拖曳**到任意位置，位置會記住（圓鈕跟著面板走）
+- 兩個狀態各自獨立記住：收合中再按工具列圖示，是把圓鈕也藏起來；再按一次圓鈕回來
+
+### 字幕視窗（v0.13.0 起可拖曳）
+
+- 預設貼齊畫面右側、滿版高度
+- 按住「EchoLoop 字幕」標題列**拖走**，就變成可自由擺放的浮動視窗（拖出去時高度縮成 70vh，才不會超出畫面）
+- 浮動時右下角可**拉大小**；位置與尺寸都會記住
+- **雙擊標題列**回到貼齊右側的原樣
 
 ### 停用/啟用（v0.4.0）
 
@@ -249,7 +258,7 @@ background.js 的 `MAX_TOKENS`）。
   2. 失敗則 hook 頁面的 `fetch`/`XHR` 攔截 `/api/timedtext` 回應，並用 `player.loadModule('captions')` + `setOption('captions','track',…)` 強迫播放器自己去抓（它的請求帶合法 token）；使用者手動開 CC 時也會順手攔截快取
 - 工具列圖示：background service worker 監聽 `action.onClicked`，用 `chrome.scripting.executeScript`（MAIN world）呼叫頁面的面板開關；需要 `scripting` + `activeTab` 權限
 - SPA 導航：監聽 `yt-navigate-finish` 重新初始化，切影片後字幕軌會重抓
-- 設定（速度、跳轉秒數、側欄開關、面板位置/顯示）存 youtube.com 的 `localStorage`，跨影片保留
+- 設定（速度、跳轉秒數、側欄開關、面板位置/顯示/收合、圓鈕位置、字幕視窗位置與尺寸）存 youtube.com 的 `localStorage`，跨影片保留
 - 限制：速度由 EchoLoop 接管後，YouTube 原生速度選單會被覆寫；全螢幕時面板/側欄不可見（MVP 先不處理）；Shorts 頁不啟用
 
 ## 手機端最終路線：iOS App（WKWebView 殼，2026-07-30）
