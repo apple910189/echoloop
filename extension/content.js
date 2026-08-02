@@ -1103,17 +1103,30 @@
     if (missing) {
       btn.textContent = '全部翻譯';
       btn.title = `一次翻完剩下的 ${missing} 句（批次送出比一句一句點便宜）。` +
-        '翻完不會直接展開，點該句的「譯」才顯示';
+        '翻完不會直接展開，這顆會變成「展開譯文」開關';
       return;
     }
+    // 全部翻完之後，這顆就變成整片譯文的開關（不再打 API，純顯示）
     if (transShownCount()) {
       btn.textContent = '收起譯文';
-      btn.title = '收起目前展開的譯文（譯文留在快取裡，再打開不用再花錢）';
+      btn.title = '一次收起所有譯文（譯文留在快取裡，再展開不用花錢）';
       return;
     }
-    btn.textContent = '已全部翻譯';
-    btn.title = '這部影片的每一句都翻過了，點該句的「譯」就能看';
-    btn.disabled = true;
+    btn.textContent = '展開譯文';
+    btn.title = '一次展開所有譯文（讀快取，不會呼叫 API）';
+  }
+
+  function showAllTrans() {
+    const listNode = document.getElementById('el-cue-list');
+    if (!listNode) return;
+    listNode.querySelectorAll('.el-cue').forEach((row) => {
+      const cue = state.cues[Number(row.dataset.index)];
+      if (!cue) return;
+      const t = transState.map.get(sentHash(cue.text));
+      if (t) showTrans(row, t);
+    });
+    setTransStatus('');
+    updateTransAllBtn();
   }
 
   function hideAllTrans() {
@@ -1133,8 +1146,10 @@
       return;
     }
     if (!state.cues.length) return;
-    if (!transMissingCount()) { hideAllTrans(); return; }   // 全翻完了 → 這顆變成收起鈕
-    translateAll();
+    // 還有沒翻的就先翻；全翻完之後這顆就是整片譯文的展開/收起開關
+    if (transMissingCount()) { translateAll(); return; }
+    if (transShownCount()) hideAllTrans();
+    else showAllTrans();
   }
 
   async function translateAll() {
@@ -1223,7 +1238,7 @@
       // 譯文不展開，所以一定要說一聲，否則畫面上什麼都沒變
       setTransStatus(queue.length
         ? `已翻好 ${done} 句，${queue.length} 句模型沒回應 —— 再按一次可補翻`
-        : `已翻好 ${done} 句，點該句的「譯」看譯文`);
+        : `已翻好 ${done} 句，按「展開譯文」看全部`);
     } finally {
       transState.running = false;
       updateTransAllBtn();
