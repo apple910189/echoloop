@@ -1157,49 +1157,73 @@
     const blocked = llmBlockReason();
     if (blocked) { setTransStatus(blocked); return; }
 
+    // 送一批出去，回傳「模型沒有回應的那幾句」—— 它偶爾會漏掉索引，那些句子
+    // 不能當成翻好了。硬失敗（逾時、429、金鑰問題）回 null，由外層停掉整輪。
+    const sendChunk = async (chunk) => {
+      chunk.forEach(t => transState.pending.add(t.h));
+      const res = await callBridge(
+        { type: 'translate', items: chunk.map((t, n) => ({ i: n, text: t.cue.text })) },
+        TRANS_TIMEOUT_MS,
+      );
+      chunk.forEach(t => transState.pending.delete(t.h));
+      if (!alive()) return null;
+      if (!res || !res.ok) { handleGlossError(res); return null; }
+      recordUsage(res.usage);
+
+      const sents = {};
+      for (const item of res.items || []) {
+        const t = chunk[item.i];
+        const text = (item.t || '').trim();
+        if (!t || !text) continue;
+        transState.map.set(t.h, text);
+        sents[t.h] = text;
+      }
+      markTranslatedRows();   // 這一批（含重複出現的同一句）的「譯」鈕點亮
+
+      // 每批各存一次：中途停掉或失敗時，已經付過錢的那幾批不會白花
+      if (Object.keys(sents).length && cacheBackend() === 'ext') {
+        await callBridge({ type: 'transPut', key: vkey, sents }, CACHE_TIMEOUT_MS);
+      }
+      return chunk.filter(t => !transState.map.has(t.h));
+    };
+
     transState.running = true;
     updateTransAllBtn();
     let done = 0;
     try {
-      for (let i = 0; i < uniq.length; i += TRANS_CHUNK) {
-        if (!alive()) return;
-        if (!checkDailyCap()) { setTransStatus('已達今日查詢上限'); return; }
-        const chunk = uniq.slice(i, i + TRANS_CHUNK);
-        setTransStatus(`翻譯中… ${done}/${uniq.length}`);
-        chunk.forEach(t => transState.pending.add(t.h));
+      // 第二輪把第一輪漏掉的補送一次。不無限重試 —— 每一輪都要花錢，
+      // 補一次還漏就把數字講出來，讓使用者自己決定要不要再按。
+      let queue = uniq;
+      for (let pass = 0; pass < 2 && queue.length; pass++) {
+        const missed = [];
+        for (let i = 0; i < queue.length; i += TRANS_CHUNK) {
+          if (!alive()) return;
+          if (!checkDailyCap()) { setTransStatus('已達今日查詢上限'); return; }
+          const chunk = queue.slice(i, i + TRANS_CHUNK);
+          setTransStatus(pass === 0
+            ? `翻譯中… ${done}/${uniq.length}`
+            : `補漏中… ${queue.length - i} 句`);
 
-        const res = await callBridge(
-          { type: 'translate', items: chunk.map((t, n) => ({ i: n, text: t.cue.text })) },
-          TRANS_TIMEOUT_MS,
-        );
-        chunk.forEach(t => transState.pending.delete(t.h));
-        if (!alive()) return;
-
-        if (!res || !res.ok) {
-          handleGlossError(res);
-          setTransStatus(`翻譯失敗（已完成 ${done}/${uniq.length}）`);
-          return;
+          const left = await sendChunk(chunk);
+          if (!alive()) return;
+          if (left === null) {
+            setTransStatus(`翻譯失敗（已完成 ${done}/${uniq.length}）`);
+            return;
+          }
+          if (left.length) {
+            console.info(`[EchoLoop] 這批送 ${chunk.length} 句，模型漏回 ${left.length} 句` +
+              (pass === 0 ? '，稍後補送' : '（補送後仍漏）'));
+            missed.push(...left);
+          }
+          done += chunk.length - left.length;   // 只算真的有譯文的
         }
-        recordUsage(res.usage);
-
-        const sents = {};
-        for (const item of res.items || []) {
-          const t = chunk[item.i];
-          const text = (item.t || '').trim();
-          if (!t || !text) continue;
-          transState.map.set(t.h, text);
-          sents[t.h] = text;
-        }
-        markTranslatedRows();   // 這一批（含重複出現的同一句）的「譯」鈕點亮
-
-        // 每批各存一次：中途停掉或失敗時，已經付過錢的那幾批不會白花
-        if (Object.keys(sents).length && cacheBackend() === 'ext') {
-          await callBridge({ type: 'transPut', key: vkey, sents }, CACHE_TIMEOUT_MS);
-        }
-        done += chunk.length;
+        queue = missed;
       }
+
       // 譯文不展開，所以一定要說一聲，否則畫面上什麼都沒變
-      setTransStatus(`已翻好 ${uniq.length} 句，點該句的「譯」看譯文`);
+      setTransStatus(queue.length
+        ? `已翻好 ${done} 句，${queue.length} 句模型沒回應 —— 再按一次可補翻`
+        : `已翻好 ${done} 句，點該句的「譯」看譯文`);
     } finally {
       transState.running = false;
       updateTransAllBtn();
