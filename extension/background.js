@@ -240,8 +240,9 @@ function requestTranslate(items) {
   return callClaude({
     system: TRANS_SYSTEM,
     schema: TRANS_SCHEMA,
-    // 一句中文約 60 個 token；抓 120 留餘裕，免得長句被 max_tokens 截斷
-    maxTokens: Math.min(MAX_TOKENS, 200 + items.length * 120),
+    // 一句中文約 60 個 token；抓 160 留餘裕，免得整批被 max_tokens 截斷 ——
+    // 截斷會讓 JSON 解析失敗，整批的錢就白花了
+    maxTokens: Math.min(MAX_TOKENS, 300 + items.length * 160),
     payload: items.map(e => `${e.i}\t${(e.text || '').replace(/\s+/g, ' ').slice(0, 600)}`).join('\n'),
   });
 }
