@@ -922,12 +922,16 @@
   //
   // 與詞義預跑刻意分開：詞義是開側欄就整批問完（每個字很便宜），翻譯是
   // 「點哪句才翻哪句」—— 一部影片幾百句，全翻的錢沒有必要在使用者還沒開口
-  // 之前就先付掉。翻過的句子存進擴充功能空間，重看、重新整理、換影片再回來
-  // 都直接顯示，不會再打 API。
+  // 之前就先付掉。翻過的句子存進擴充功能空間，重看、重新整理、換影片再回來，
+  // 點「譯」都是讀快取，不會再打 API。
 
-  // 一次送幾句。批次的省錢效果來自「system prompt 只付一次」，所以句數愈多
-  // 愈划算；但一批愈大，逾時或截斷時重來的損失也愈大，15 句是兩者的折衷。
-  const TRANS_CHUNK = 15;
+  // 一次送幾句。批次的省錢效果來自「system prompt + schema 這 734 個 token 只付
+  // 一次」，所以句數愈多愈划算 —— 但省幅收斂得很快：1→25 句省 71%，25 再往上到
+  // 無限大也只多省 8%（譯文的 output token 佔成本七成五，那部分省不掉）。代價卻
+  // 是線性成長的：一批愈大，逾時或被 max_tokens 截斷時白花的錢愈多，模型要對齊的
+  // 索引也愈多、愈容易漏句。25 句是這條曲線的膝點，同時卡在 background.js 的
+  // MAX_TOKENS（300 + 25 × 160 = 4300）之內。
+  const TRANS_CHUNK = 25;
   const TRANS_TIMEOUT_MS = 120000;
 
   const transState = {
@@ -966,19 +970,20 @@
     if (!res || !res.ok || !res.entry || !res.entry.sents) return;
     if (videoCacheKey() !== vkey) return;   // 期間又換了影片
     for (const [h, t] of Object.entries(res.entry.sents)) transState.map.set(h, t);
-    renderCachedTranslations();
+    markTranslatedRows();
     updateTransAllBtn();
   }
 
-  // 已經付過錢的句子直接顯示 —— 使用者不必再點一次才知道自己翻過。
-  function renderCachedTranslations() {
+  // 譯文一律「點了才顯示」，翻好的句子只把按鈕點亮當作提示。整片翻完就全部
+  // 攤開的話，字幕欄會變成中英對照的長牆，精聽時反而看不到原句。
+  function markTranslatedRows() {
     const listNode = document.getElementById('el-cue-list');
     if (!listNode) return;
     listNode.querySelectorAll('.el-cue').forEach((row) => {
       const cue = state.cues[Number(row.dataset.index)];
-      if (!cue) return;
-      const t = transState.map.get(sentHash(cue.text));
-      if (t) showTrans(row, t);
+      const btn = row.querySelector('.el-cue-tr');
+      if (!cue || !btn) return;
+      btn.classList.toggle('el-cue-tr-ready', transState.map.has(sentHash(cue.text)));
     });
   }
 
@@ -998,7 +1003,7 @@
     const node = row.querySelector('.el-cue-trans');
     if (node) node.remove();
     const btn = row.querySelector('.el-cue-tr');
-    if (btn) btn.classList.remove('el-cue-tr-on');
+    if (btn) btn.classList.remove('el-cue-tr-on');   // el-cue-tr-ready 留著：譯文還在快取裡
   }
 
   // 阻擋 LLM 查詢的原因（沒有就回 null）。詞義 hover 與整句翻譯共用同一組判斷。
@@ -1053,6 +1058,7 @@
         .then(() => updateCacheLabel());
     }
     if (live) showTrans(row, t);
+    markTranslatedRows();
     updateTransAllBtn();
   }
 
@@ -1070,6 +1076,12 @@
     return listNode ? listNode.querySelectorAll('.el-cue-trans:not(.el-cue-trans-note)').length : 0;
   }
 
+  function transMissingCount() {
+    let n = 0;
+    for (const cue of state.cues) if (!transState.map.has(sentHash(cue.text))) n++;
+    return n;
+  }
+
   // 按鈕文字就是「再點一次會發生什麼」，不必另外記狀態
   function updateTransAllBtn() {
     const btn = document.getElementById('el-trans-all');
@@ -1080,12 +1092,28 @@
       btn.disabled = false;
       return;
     }
-    btn.disabled = !state.cues.length;
-    const allShown = state.cues.length > 0 && transShownCount() >= state.cues.length;
-    btn.textContent = allShown ? '收起譯文' : '全部翻譯';
-    btn.title = allShown
-      ? '收起所有譯文（譯文留在快取裡，再打開不用再花錢）'
-      : '一次翻完整部影片的字幕。批次送出比一句一句點便宜（system prompt 只付一次），但未翻過的句子都會計費';
+    if (!state.cues.length) {
+      btn.textContent = '全部翻譯';
+      btn.disabled = true;
+      return;
+    }
+    btn.disabled = false;
+    // 還有沒翻的就以「翻」為主：使用者展開了一兩句時，主要動作不該被收起鈕擋住
+    const missing = transMissingCount();
+    if (missing) {
+      btn.textContent = '全部翻譯';
+      btn.title = `一次翻完剩下的 ${missing} 句（批次送出比一句一句點便宜）。` +
+        '翻完不會直接展開，點該句的「譯」才顯示';
+      return;
+    }
+    if (transShownCount()) {
+      btn.textContent = '收起譯文';
+      btn.title = '收起目前展開的譯文（譯文留在快取裡，再打開不用再花錢）';
+      return;
+    }
+    btn.textContent = '已全部翻譯';
+    btn.title = '這部影片的每一句都翻過了，點該句的「譯」就能看';
+    btn.disabled = true;
   }
 
   function hideAllTrans() {
@@ -1105,35 +1133,23 @@
       return;
     }
     if (!state.cues.length) return;
-    if (transShownCount() >= state.cues.length) { hideAllTrans(); return; }
+    if (!transMissingCount()) { hideAllTrans(); return; }   // 全翻完了 → 這顆變成收起鈕
     translateAll();
   }
 
   async function translateAll() {
-    const listNode = document.getElementById('el-cue-list');
-    if (!listNode) return;
     const vkey = videoCacheKey();
     const runId = ++transState.runId;
     const alive = () => runId === transState.runId && videoCacheKey() === vkey;
 
-    // 先把快取裡有的全部顯示出來 —— 這一段不花錢，也讓使用者馬上看到進度
-    const todo = [];
-    for (const row of listNode.querySelectorAll('.el-cue')) {
-      const cue = state.cues[Number(row.dataset.index)];
-      if (!cue) continue;
-      const h = sentHash(cue.text);
-      const cached = transState.map.get(h);
-      if (cached) { showTrans(row, cached); continue; }
-      todo.push({ row, cue, h });
-    }
-
-    // 同一句在影片裡重複出現（副歌、口頭禪）只送一次
+    // 快取已經有的直接跳過（不花錢），同一句重複出現（副歌、口頭禪）也只送一次
     const uniq = [];
     const seen = new Set();
-    for (const t of todo) {
-      if (seen.has(t.h) || transState.pending.has(t.h)) continue;
-      seen.add(t.h);
-      uniq.push(t);
+    for (const cue of state.cues) {
+      const h = sentHash(cue.text);
+      if (transState.map.has(h) || seen.has(h) || transState.pending.has(h)) continue;
+      seen.add(h);
+      uniq.push({ cue, h });
     }
     if (!uniq.length) { setTransStatus('全部已翻譯'); updateTransAllBtn(); return; }
 
@@ -1150,10 +1166,7 @@
         if (!checkDailyCap()) { setTransStatus('已達今日查詢上限'); return; }
         const chunk = uniq.slice(i, i + TRANS_CHUNK);
         setTransStatus(`翻譯中… ${done}/${uniq.length}`);
-        chunk.forEach((t) => {
-          transState.pending.add(t.h);
-          if (t.row.isConnected) showTrans(t.row, '翻譯中…', true);
-        });
+        chunk.forEach(t => transState.pending.add(t.h));
 
         const res = await callBridge(
           { type: 'translate', items: chunk.map((t, n) => ({ i: n, text: t.cue.text })) },
@@ -1165,7 +1178,6 @@
         if (!res || !res.ok) {
           handleGlossError(res);
           setTransStatus(`翻譯失敗（已完成 ${done}/${uniq.length}）`);
-          chunk.forEach((t) => { if (t.row.isConnected) showTrans(t.row, '（翻譯失敗）', true); });
           return;
         }
         recordUsage(res.usage);
@@ -1178,11 +1190,7 @@
           transState.map.set(t.h, text);
           sents[t.h] = text;
         }
-        // 模型漏掉的索引不能一直卡在「翻譯中…」
-        chunk.forEach((t) => {
-          if (!transState.map.has(t.h) && t.row.isConnected) showTrans(t.row, '（查無譯文）', true);
-        });
-        renderCachedTranslations();   // 重複出現的同一句一併補上
+        markTranslatedRows();   // 這一批（含重複出現的同一句）的「譯」鈕點亮
 
         // 每批各存一次：中途停掉或失敗時，已經付過錢的那幾批不會白花
         if (Object.keys(sents).length && cacheBackend() === 'ext') {
@@ -1190,7 +1198,8 @@
         }
         done += chunk.length;
       }
-      setTransStatus('');
+      // 譯文不展開，所以一定要說一聲，否則畫面上什麼都沒變
+      setTransStatus(`已翻好 ${uniq.length} 句，點該句的「譯」看譯文`);
     } finally {
       transState.running = false;
       updateTransAllBtn();
@@ -1878,7 +1887,7 @@
     });
     listNode.appendChild(frag);
     renderCueLoopState();
-    renderCachedTranslations();
+    markTranslatedRows();
     updateTransAllBtn();
   }
 

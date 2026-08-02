@@ -22,8 +22,10 @@ chrome.storage?.local?.remove('anthropicApiKey').catch(() => {});
 const API_URL = 'https://api.anthropic.com/v1/messages';
 const MODEL = 'claude-haiku-4-5';
 
-// 每個生字約 10 個 output tokens；上限抓寬一點以免長清單被截斷。
-const MAX_TOKENS = 4000;
+// 兩條路徑共用的上限：詞義每個生字約 10 個 output tokens（一批 120 字），
+// 翻譯每句約 60（一批 25 句 → 4300）。抓寬一點以免長清單被截斷 ——
+// 截斷會讓 JSON 解析失敗，整批的錢就白花了。
+const MAX_TOKENS = 4500;
 
 const SYSTEM_PROMPT =
   '你是英語學習輔助工具。使用者會給你一份清單，每行是「索引 TAB 單字 TAB 該字出現的句子」。' +
