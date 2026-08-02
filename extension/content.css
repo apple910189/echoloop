@@ -211,8 +211,44 @@
   min-width: 240px;
   min-height: 160px;
   max-width: 100vw;
+  max-height: calc(100vh - 8px);
   overflow: hidden;   /* resize 需要 overflow 不是 visible */
   resize: both;
+}
+
+/* 原生 resize 角在深色背景幾乎看不見，畫一個看得到的角當提示。
+   position: absolute 讓它不會被當成 flex item 排進版面。 */
+.el-sidebar.el-floating::after {
+  content: '';
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 9px;
+  height: 9px;
+  border-right: 2px solid rgba(255, 255, 255, 0.4);
+  border-bottom: 2px solid rgba(255, 255, 255, 0.4);
+  pointer-events: none;   /* 讓底下真正的 resize 角收得到滑鼠 */
+}
+
+/* 貼齊右側時的寬度把手：左緣一條窄帶，hover 才亮起來 */
+.el-sidebar-grip {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: ew-resize;
+  z-index: 1;
+}
+
+.el-sidebar-grip:hover {
+  background: rgba(62, 166, 255, 0.5);
+}
+
+/* 浮動時右下角那顆 resize 角管寬高，左緣把手就多餘了 */
+.el-sidebar.el-floating .el-sidebar-grip,
+#el-sidebar.el-mobile .el-sidebar-grip {
+  display: none;
 }
 
 .el-sidebar-header {

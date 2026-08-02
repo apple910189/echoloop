@@ -33,7 +33,9 @@
     panelCollapsed: false,// 標題列眼睛鈕的收合：面板縮成一顆 EL 圓鈕
     panelPos: null,       // {left, top}，null 表示用預設右下角
     miniPos: null,        // EL 圓鈕的位置（收合當下眼睛鈕所在的位置）
+    miniPinned: false,    // 圓鈕被手動拖過：從此不再跟著面板跑
     sidebarPos: null,     // 字幕視窗被拖離右側後的 {left, top, width, height}
+    sidebarWidth: null,   // 貼齊右側時的寬度（左緣把手調的）
     rafId: null,
     activeCueIndex: -1,
     glossEnabled: true,   // 本地常用字表不需要 API key，所以預設開啟
@@ -58,7 +60,9 @@
       if (typeof s.glossDailyCap === 'number') state.glossDailyCap = clamp(s.glossDailyCap, 0, 10000);
       if (isPoint(s.panelPos)) state.panelPos = s.panelPos;
       if (isPoint(s.miniPos)) state.miniPos = s.miniPos;
+      if (typeof s.miniPinned === 'boolean') state.miniPinned = s.miniPinned;
       if (isPoint(s.sidebarPos)) state.sidebarPos = s.sidebarPos;
+      if (typeof s.sidebarWidth === 'number') state.sidebarWidth = s.sidebarWidth;
     } catch (e) { /* 設定壞掉就用預設值 */ }
   }
 
@@ -74,7 +78,9 @@
         panelCollapsed: state.panelCollapsed,
         panelPos: state.panelPos,
         miniPos: state.miniPos,
+        miniPinned: state.miniPinned,
         sidebarPos: state.sidebarPos,
+        sidebarWidth: state.sidebarWidth,
         glossEnabled: state.glossEnabled,
         glossDailyCap: state.glossDailyCap,
       }));
@@ -1903,8 +1909,16 @@
     list.addEventListener('mouseleave', () => { cancelHover(); hideGloss(); });
 
     sidebar.append(header, tools, list);
+    if (!IS_MOBILE_YT) {
+      // 貼齊右側時用左緣的把手調寬度（浮動時改用右下角那顆角，可同時改寬高）
+      const grip = el('div', 'el-sidebar-grip');
+      grip.title = '拖曳調整字幕欄寬度';
+      grip.addEventListener('pointerdown', (e) => onGripDown(e, sidebar));
+      sidebar.appendChild(grip);
+    }
     document.body.appendChild(sidebar);
     if (!IS_MOBILE_YT) {
+      applyDockedWidth(sidebar);
       makeDraggable(sidebar, header, { onGrab: floatSidebar, onDrop: saveSidebarBox });
       // 雙擊標題列回到貼齊右側的原樣 —— 拖遠了不必自己慢慢喬回去
       header.addEventListener('dblclick', (e) => {
@@ -1948,7 +1962,40 @@
     }
     state.sidebarPos = null;
     saveSettings();
+    applyDockedWidth(sidebar);   // 貼回去之後仍用使用者自己調過的寬度
     toast('字幕已回到右側');
+  }
+
+  const SIDEBAR_MIN_W = 240;
+
+  function sidebarMaxWidth() {
+    return Math.max(SIDEBAR_MIN_W, Math.min(900, window.innerWidth - 120));
+  }
+
+  function applyDockedWidth(sidebar) {
+    if (sidebar.classList.contains('el-floating')) return;
+    if (!state.sidebarWidth) return;
+    sidebar.style.width = `${clamp(state.sidebarWidth, SIDEBAR_MIN_W, sidebarMaxWidth())}px`;
+  }
+
+  // 左緣把手：貼齊右側時只改寬度（右邊是釘死的，所以往左拖 = 變寬）
+  function onGripDown(e, sidebar) {
+    if (sidebar.classList.contains('el-floating')) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = sidebar.getBoundingClientRect().width;
+    const onMove = (ev) => {
+      const w = clamp(startW - (ev.clientX - startX), SIDEBAR_MIN_W, sidebarMaxWidth());
+      sidebar.style.width = `${w}px`;
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      state.sidebarWidth = sidebar.getBoundingClientRect().width;
+      saveSettings();
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
   }
 
   function applySidebarBox(sidebar) {
@@ -2218,13 +2265,13 @@
           const r = panel.getBoundingClientRect();
           state.panelPos = { left: r.left, top: r.top };
           // 面板搬家了，收合後的圓鈕也要跟著搬 —— 它代表的是這顆眼睛鈕的位置
-          state.miniPos = miniAnchor(panel);
+          if (!state.miniPinned) state.miniPos = miniAnchor(panel);
           saveSettings();
         },
       });
       applyPanelPos(panel);
       // 圓鈕位置只有在面板還看得見時量得到，所以趁隱藏之前先補上
-      if (!state.miniPos) state.miniPos = miniAnchor(panel);
+      if (!state.miniPos && !state.miniPinned) state.miniPos = miniAnchor(panel);
     }
     updatePanel();
     applyPanelVisibility();
@@ -2291,8 +2338,9 @@
   // onDrop 在放開後跑，由呼叫端決定要記住什麼
   function makeDraggable(node, handle, { onGrab, onDrop } = {}) {
     handle.addEventListener('pointerdown', (e) => {
-      // 點到控制項不算拖曳（字幕視窗的標題列上有字幕軌選單與「跟隨」勾選框）
-      if (e.target.closest('button, select, input, label')) return;
+      // 點到控制項不算拖曳（字幕視窗的標題列上有字幕軌選單與「跟隨」勾選框）。
+      // 把手自己是按鈕時（EL 圓鈕）不算在內，否則它永遠拖不動。
+      if (e.target !== handle && e.target.closest('button, select, input, label')) return;
       e.preventDefault();
       const startX = e.clientX;
       const startY = e.clientY;
@@ -2318,7 +2366,13 @@
       const onUp = () => {
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
-        if (moving && onDrop) onDrop(node);
+        if (!moving) return;
+        // 放開後瀏覽器還會補一個 click（EL 圓鈕本身就是拖曳把手，
+        // 不擋的話拖完就順便展開了）。吃掉這一個就好，所以 once + 立刻拆掉。
+        const swallow = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
+        node.addEventListener('click', swallow, { capture: true, once: true });
+        setTimeout(() => node.removeEventListener('click', swallow, true), 0);
+        if (onDrop) onDrop(node);
       };
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
@@ -2378,7 +2432,7 @@
     if (!panel) return;
     const next = collapse != null ? collapse : !state.panelCollapsed;
     // 收起來之前先量一次：面板要看得到才量得到眼睛鈕在哪
-    if (next && !state.panelCollapsed && panel.style.display !== 'none') {
+    if (next && !state.panelCollapsed && !state.miniPinned && panel.style.display !== 'none') {
       state.miniPos = miniAnchor(panel);
     }
     state.panelCollapsed = next;
@@ -2425,8 +2479,18 @@
     if (!mini) {
       mini = el('button', 'el-mini', 'EL');
       mini.id = 'el-mini';
-      mini.title = '展開 EchoLoop 面板';
+      mini.title = '點一下展開面板；按住可拖走';
       mini.addEventListener('click', () => collapsePanel(false));
+      // 圓鈕自己就是拖曳把手。手動搬過之後就釘住，不再跟著面板跑 ——
+      // 使用者把它挪開通常正是因為原位置擋到東西。
+      makeDraggable(mini, mini, {
+        onDrop: () => {
+          const r = mini.getBoundingClientRect();
+          state.miniPos = { left: r.left, top: r.top };
+          state.miniPinned = true;
+          saveSettings();
+        },
+      });
       document.body.appendChild(mini);
     }
     const pos = clampPos(state.miniPos || { left: window.innerWidth - MINI_SIZE - 12, top: 80 }, MINI_SIZE);
@@ -2663,6 +2727,7 @@
       if (panel && panel.style.display !== 'none') applyPanelPos(panel);
       const sidebar = document.getElementById('el-sidebar');
       if (sidebar && sidebar.classList.contains('el-floating')) applySidebarBox(sidebar);
+      else if (sidebar) applyDockedWidth(sidebar);
       updateMini();
     }, 200);
   });
