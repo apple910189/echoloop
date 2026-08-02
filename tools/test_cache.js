@@ -77,6 +77,22 @@ function check(name, cond, extra) {
   check('後寫入不蓋掉先前翻過的句子', r.entry.sents.h1 === '第一句' && r.entry.sents.h2 === '第二句', r.entry);
   check('沒翻過的影片回 null', (await send({ type: 'transGet', key: 'zzz|en' })).entry === null);
 
+  // 清除是唯一會讓使用者重付一次錢的操作，所以範圍不能溢出：只有指定的那一部，
+  // 而且鍵要從 LRU 佇列拿掉 —— 留著的話佇列會有一個指向空白的名字，白佔 60 部的額度
+  console.log('清除單一影片的譯文');
+  await send({ type: 'transPut', key: 'other|en', sents: { h9: '別部影片' } });
+  const del = await send({ type: 'transDel', key: 'abc123|en' });
+  check('回報清掉幾句', del.count === 2, del);
+  check('這部影片的譯文沒了', (await send({ type: 'transGet', key: 'abc123|en' })).entry === null);
+  check('別部影片不受影響',
+    (await send({ type: 'transGet', key: 'other|en' })).entry.sents.h9 === '別部影片');
+  check('鍵一併從 LRU 佇列移除',
+    !(store.get('trIndex') || []).includes('tr:abc123|en'), store.get('trIndex'));
+  check('清掉之後還能重新翻回來',
+    (await send({ type: 'transPut', key: 'abc123|en', sents: { h1: '第一句' } })).count === 1);
+  await send({ type: 'transPut', key: 'abc123|en', sents: { h2: '第二句' } });
+  await send({ type: 'transDel', key: 'other|en' });   // 收掉這一段用的 fixture
+
   console.log('匯入：合併而非覆蓋');
   const imp1 = await send({
     type: 'cacheImport',

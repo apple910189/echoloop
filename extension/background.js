@@ -363,6 +363,21 @@ async function transPut(key, sents) {
   return Object.keys(merged).length;
 }
 
+// 只清一部影片的譯文。整批刪除是唯一會讓使用者「重付一次錢」的操作，所以
+// 範圍刻意收到最窄：不碰其他影片、不碰詞庫（那是分開計費的另一筆）。
+// 一併把鍵從 LRU 佇列裡拿掉，否則佇列會留著一個指向空白的名字，佔掉 60 部的額度。
+async function transDel(key) {
+  const k = TRANS_PREFIX + key;
+  const got = await chrome.storage.local.get([k, TRANS_INDEX_KEY]);
+  const n = Object.keys(got[k]?.sents || {}).length;
+  await chrome.storage.local.remove(k);
+  const idx = Array.isArray(got[TRANS_INDEX_KEY]) ? got[TRANS_INDEX_KEY] : [];
+  if (idx.includes(k)) {
+    await chrome.storage.local.set({ [TRANS_INDEX_KEY]: idx.filter(x => x !== k) });
+  }
+  return n;
+}
+
 async function cacheExport() {
   const all = await chrome.storage.local.get(null);
   const words = {};
@@ -531,6 +546,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === 'transPut') {
     if (typeof msg.key !== 'string' || !msg.sents) { sendResponse({ ok: false, code: 'badreq' }); return false; }
     transPut(msg.key, msg.sents).then(n => sendResponse({ ok: true, count: n })).catch(e => sendResponse(fail(e)));
+    return true;
+  }
+
+  if (msg.type === 'transDel') {
+    if (typeof msg.key !== 'string') { sendResponse({ ok: false, code: 'badreq' }); return false; }
+    transDel(msg.key).then(n => sendResponse({ ok: true, count: n })).catch(e => sendResponse(fail(e)));
     return true;
   }
 

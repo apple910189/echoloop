@@ -167,6 +167,86 @@
     toastTimer = setTimeout(() => toastNode.classList.remove('el-toast-show'), 900);
   }
 
+  // ---------- 確認對話框 ----------
+  //
+  // 不用原生 confirm()：它會凍住整個頁面（含播放中的影片），而且只吃一串純文字 ——
+  // 沒辦法把「刪的是哪一部影片」「會重新收費」排成一眼看得完的樣子，而那正是這個
+  // 對話框存在的唯一理由。回傳 Promise<boolean>，取消與按 Esc 一樣是 false。
+  //
+  // rows：[標籤, 值] 的清單，用來把「到底要刪什麼」攤開來給使用者對照。
+  let openModals = 0;
+
+  function modalOpen() {
+    return openModals > 0;
+  }
+
+  function confirmDialog({ title, rows, warn, confirmText, cancelText }) {
+    return new Promise((resolve) => {
+      const prevFocus = document.activeElement;
+      const mask = el('div', 'el-modal-mask');
+      const box = el('div', 'el-modal');
+      box.setAttribute('role', 'alertdialog');
+      box.setAttribute('aria-modal', 'true');
+      const titleNode = el('div', 'el-modal-title', title);
+      titleNode.id = 'el-modal-title';
+      box.setAttribute('aria-labelledby', titleNode.id);
+      box.append(titleNode);
+
+      if (rows && rows.length) {
+        const table = el('div', 'el-modal-rows');
+        for (const [label, value] of rows) {
+          table.append(el('span', 'el-modal-key', label), el('span', 'el-modal-val', String(value)));
+        }
+        box.append(table);
+      }
+      if (warn) box.append(el('div', 'el-modal-warn', warn));
+
+      const actions = el('div', 'el-modal-actions');
+      const cancelBtn = el('button', 'el-btn', cancelText || '取消');
+      const okBtn = el('button', 'el-btn el-btn-danger', confirmText || '確定');
+      actions.append(cancelBtn, okBtn);
+      box.append(actions);
+      mask.append(box);
+
+      let done = false;
+      const close = (result) => {
+        if (done) return;
+        done = true;
+        openModals--;
+        window.removeEventListener('keydown', onKey, true);
+        mask.remove();
+        if (prevFocus && prevFocus.focus) prevFocus.focus();
+        resolve(result);
+      };
+      // 註冊在 window 的 capture 階段（與 onKeyDown 同一個位置，理由見那裡的註解），
+      // 把 YouTube 的單鍵快捷鍵（k / j / l / 空白…）擋在對話框外。EchoLoop 自己的
+      // onKeyDown 註冊得更早、同節點依序觸發，擋不到 —— 那邊靠 modalOpen() 讓路。
+      // stopPropagation 不影響按鈕本身的預設行為，Enter / 空白照樣按得下去。
+      const onKey = (e) => {
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(false); return; }
+        if (e.key === 'Tab') {
+          // 只有兩顆按鈕，焦點在它們之間繞就夠了
+          e.preventDefault();
+          (document.activeElement === okBtn ? cancelBtn : okBtn).focus();
+          return;
+        }
+        e.stopPropagation();
+      };
+
+      cancelBtn.addEventListener('click', () => close(false));
+      okBtn.addEventListener('click', () => close(true));
+      // 點遮罩＝取消。點在對話框本身不算，否則拖曳選字放開時會誤關
+      mask.addEventListener('mousedown', (e) => { if (e.target === mask) close(false); });
+      window.addEventListener('keydown', onKey, true);
+
+      openModals++;
+      document.body.appendChild(mask);
+      // 焦點預設落在「取消」：這是不可逆又會花錢的操作，
+      // 順手一個 Enter 不該把東西刪掉
+      cancelBtn.focus();
+    });
+  }
+
   // ---------- 播放速度（含防 YouTube 重設） ----------
 
   const wiredVideos = new WeakSet();
@@ -1080,6 +1160,76 @@
     updateTransAllBtn();
   }
 
+  function videoTitle() {
+    const t = getPlayerResponse()?.videoDetails?.title;
+    if (t) return t;
+    // 備援：剛切頁時播放器可能還沒給 response。頁面標題會帶通知數字前綴與站名後綴
+    return document.title.replace(/^\(\d+\)\s*/, '').replace(/\s*-\s*YouTube\s*$/, '').trim()
+      || getVideoId() || '（未知影片）';
+  }
+
+  // 清掉這一部影片的譯文快取。
+  //
+  // 這是整個外掛裡唯一會讓使用者「重付一次錢」的操作，所以：範圍收到最窄（只有
+  // 這部影片這條字幕軌，不碰其他影片、不碰詞庫），而且刪之前一定要讓使用者看到
+  // 自己刪的是哪一部、有幾句、以及重翻要再花錢。
+  //
+  // 存在的理由是快取本身認不出「錯的譯文」—— 鍵是句子內容的雜湊，不是索引，
+  // 所以模型曾經錯位、或翻得不好的那幾句，沒有辦法只挑出來重來，只能整部清掉。
+  async function clearVideoTranslations() {
+    if (cacheBackend() !== 'ext') { toast('EchoLoop：此環境沒有擴充功能儲存空間'); return; }
+    if (transState.running) { toast('EchoLoop：翻譯進行中，請先按「停止」'); return; }
+
+    const vkey = videoCacheKey();
+    if (!getVideoId()) return;
+
+    // 數快取裡的，不是數畫面上的 —— 兩者會不一樣：同一句重複出現只存一筆，
+    // 而切句規則改版之後還會留下對不上任何一句的舊資料，那些也該一起清掉
+    const got = await callBridge({ type: 'transGet', key: vkey }, CACHE_TIMEOUT_MS);
+    const cached = Object.keys((got && got.ok && got.entry && got.entry.sents) || {}).length;
+    if (!cached) { toast('EchoLoop：這部影片沒有譯文快取'); return; }
+
+    const track = state.tracks[state.trackIndex];
+    const ok = await confirmDialog({
+      title: '清除這部影片的譯文快取？',
+      rows: [
+        ['影片', videoTitle()],
+        ['字幕軌', track ? trackLabel(track) : '（未選）'],
+        ['要清除', `${cached} 句譯文`],
+      ],
+      warn: '清掉之後這些譯文就沒了，要看就得重新呼叫 API —— 等於同一批句子再付一次錢。'
+        + '其他影片的譯文、以及詞庫，都不受影響。',
+      confirmText: `清除這 ${cached} 句`,
+    });
+    if (!ok) return;
+
+    const res = await callBridge({ type: 'transDel', key: vkey }, CACHE_TIMEOUT_MS);
+    if (!res || !res.ok) { toast('EchoLoop：清除失敗'); return; }
+
+    // 記憶體裡那一份也要清掉，否則畫面照樣讀得到，要重新整理才會消失 ——
+    // 使用者會以為沒刪成功。期間換了影片就別動（那是另一部片的資料）
+    if (videoCacheKey() === vkey) {
+      transState.map.clear();
+      document.querySelectorAll('#el-cue-list .el-cue').forEach(hideTrans);
+      markTranslatedRows();
+      updateTransAllBtn();
+      setTransStatus('');
+    }
+    updateCacheLabel();
+    toast(`EchoLoop：已清除 ${res.count} 句譯文`);
+  }
+
+  // 沒有東西可清的時候按鈕就是灰的 —— 按下去才說「沒有快取」是白跑一趟
+  function updateClearTransBtn() {
+    const btn = document.getElementById('el-trans-clear');
+    if (!btn) return;
+    const n = transState.map.size;
+    btn.disabled = cacheBackend() !== 'ext' || transState.running || !n;
+    btn.title = btn.disabled
+      ? '這部影片目前沒有可清除的譯文快取'
+      : `清除這部影片已快取的 ${n} 句譯文（清掉後重翻要重新計費）`;
+  }
+
   // 譯文一律「點了才顯示」，翻好的句子只把按鈕點亮當作提示。整片翻完就全部
   // 攤開的話，字幕欄會變成中英對照的長牆，精聽時反而看不到原句。
   function markTranslatedRows() {
@@ -1190,6 +1340,7 @@
 
   // 按鈕文字就是「再點一次會發生什麼」，不必另外記狀態
   function updateTransAllBtn() {
+    updateClearTransBtn();   // 兩顆都只看 transState，一起更新才不會有一顆是舊的
     const btn = document.getElementById('el-trans-all');
     if (!btn) return;
     if (transState.running) {
@@ -1967,9 +2118,14 @@
     const transAllBtn = el('button', 'el-btn el-btn-sm', '全部翻譯');
     transAllBtn.id = 'el-trans-all';
     transAllBtn.addEventListener('click', toggleTranslateAll);
+    // 清除擺在最右邊、與「全部翻譯」之間隔著狀態文字：它是破壞性操作，
+    // 不該跟主要動作黏在一起讓人手滑點到
+    const transClearBtn = el('button', 'el-btn el-btn-sm el-btn-quiet', '清除譯文');
+    transClearBtn.id = 'el-trans-clear';
+    transClearBtn.addEventListener('click', clearVideoTranslations);
     const transStatus = el('span', 'el-trans-status');
     transStatus.id = 'el-trans-status';
-    tools.append(transAllBtn, transStatus);
+    tools.append(transAllBtn, transStatus, transClearBtn);
 
     const list = el('div', 'el-cue-list');
     list.id = 'el-cue-list';
@@ -2688,6 +2844,10 @@
     }
     if (!state.enabled) return; // 停用時把所有按鍵（含 ←/→）還給 YouTube
     if (!isWatchPage()) return;
+    // 對話框開著就讓它獨佔鍵盤。這條擋不掉的話，在「確定要刪嗎」上面按空白鍵
+    // 會去暫停影片而不是按到按鈕 —— 這支 listener 註冊在 window 的 capture 階段，
+    // 比對話框自己那條早觸發，所以只能從這裡讓路
+    if (modalOpen()) return;
     if (e.ctrlKey || e.altKey || e.metaKey) return;
     if (isTypingTarget(e.target)) return;
 

@@ -306,11 +306,15 @@
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
+/* 進度文字撐開中間，把「清除譯文」推到最右邊、離主要動作遠一點 */
 .el-trans-status {
+  flex: 1;
+  min-width: 0;
   font-size: 11px;
   color: #999;
   font-variant-numeric: tabular-nums;
 }
+
 
 .el-cue-list {
   flex: 1;
@@ -503,8 +507,114 @@
   background: #333;
 }
 
+/* 破壞性但不常用的動作（清除譯文）：平常低調到幾乎看不見，滑上去才紅起來。
+   放在 .el-btn-sm:disabled:hover 後面，停用時才不會被那條的灰底蓋掉。 */
+.el-btn-quiet {
+  background: transparent;
+  border-color: #4a4a4a;
+  color: #999;
+}
+
+.el-btn-quiet:hover:not(:disabled) {
+  background: #4a2626;
+  border-color: #8a4444;
+  color: #ffb4b4;
+}
+
+.el-btn-quiet:disabled:hover {
+  background: transparent;
+}
+
 .el-gloss-status:empty {
   display: none;
+}
+
+/* ---------- 確認對話框 ---------- */
+
+.el-modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 3100; /* 高於側欄(2999)與提示(3001) */
+  background: rgba(0, 0, 0, 0.6);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.el-modal {
+  width: min(420px, 100%);
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  box-sizing: border-box;
+  background: #212121;
+  color: #eee;
+  border: 1px solid #555;
+  border-radius: 8px;
+  padding: 16px;
+  font-family: "Roboto", "Noto Sans TC", sans-serif;
+  font-size: 13px;
+  line-height: 1.6;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.6);
+}
+
+.el-modal-title {
+  font-size: 15px;
+  font-weight: 500;
+  margin-bottom: 12px;
+}
+
+/* 標籤窄、值可以換行 —— 影片標題常常很長，截斷的話這個對話框就沒有意義了 */
+.el-modal-rows {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 10px;
+  margin-bottom: 12px;
+}
+
+.el-modal-key {
+  color: #999;
+  white-space: nowrap;
+}
+
+.el-modal-val {
+  overflow-wrap: anywhere;
+}
+
+.el-modal-warn {
+  background: rgba(255, 120, 120, 0.1);
+  border-left: 3px solid #c65; /* 左緣一條紅，掃過去就知道這段是警告 */
+  border-radius: 0 4px 4px 0;
+  padding: 8px 10px;
+  color: #ffbcbc;
+  margin-bottom: 14px;
+}
+
+.el-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.el-modal-actions .el-btn {
+  padding: 4px 14px;
+  min-height: 32px;   /* 手機上點得到 */
+}
+
+.el-btn-danger {
+  background: #7a2c2c;
+  border-color: #a04545;
+  color: #ffe0e0;
+}
+
+.el-btn-danger:hover {
+  background: #963636;
+}
+
+/* 焦點預設在「取消」上，所以焦點框要看得見 —— 使用者按 Enter 前得知道會按到哪顆 */
+.el-modal-actions .el-btn:focus-visible {
+  outline: 2px solid #6ba4ff;
+  outline-offset: 1px;
 }
 
 /* ---------- 手機版（m.youtube.com，.el-mobile 由 content.js 加上） ---------- */
@@ -614,7 +724,8 @@
   padding: 8px 12px;
 }
 
-#el-sidebar.el-mobile #el-trans-all {
+#el-sidebar.el-mobile #el-trans-all,
+#el-sidebar.el-mobile #el-trans-clear {
   min-height: 36px;
   font-size: 14px;
 }
@@ -622,6 +733,7 @@
 #el-sidebar.el-mobile .el-trans-status {
   font-size: 13px;
 }
+
 
 #el-sidebar.el-mobile .el-cue {
   padding: 10px 14px;
