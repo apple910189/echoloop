@@ -1019,6 +1019,27 @@
   const TRANS_CHUNK = 25;
   const TRANS_TIMEOUT_MS = 120000;
 
+  // 每一句配一個「不連號」的編號送出去。
+  //
+  // 原本送 0…24，回來的編號直接當陣列索引用。這在模型乖乖照抄編號時沒問題，但它
+  // 偶爾會把兩句併成一句翻（尤其上一句被切在片語中間、看起來沒講完的時候），然後
+  // **從 0 重新編號**——於是 0 是第 0+1 句的合譯、1 是第 2 句、2 是第 3 句……
+  // 整批從那裡開始每一句都掛到前一句身上，而且照樣寫進快取，重看還是錯的。
+  // 這種錯位不會報錯，只會看起來「中文排版亂掉」。
+  //
+  // 連號的編號無法分辨「照抄」與「重新編號」——兩者長得一模一樣。改送不連號的
+  // 亂數編號之後，重新編號的輸出立刻對不上送出的清單，那幾筆就會被丟掉、當成
+  // 模型沒回應，由既有的補送機制重來一次，錯的譯文進不了畫面也進不了快取。
+  function transIds(n) {
+    const pool = [];
+    for (let i = 100; i < 1000; i++) pool.push(i);
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    return pool.slice(0, n);
+  }
+
   const transState = {
     vkey: '',            // 目前對應的「影片|字幕軌」，換了就清空
     map: new Map(),      // 句子雜湊 → 中文譯文
@@ -1260,9 +1281,11 @@
     // 送一批出去，回傳「模型沒有回應的那幾句」—— 它偶爾會漏掉索引，那些句子
     // 不能當成翻好了。硬失敗（逾時、429、金鑰問題）回 null，由外層停掉整輪。
     const sendChunk = async (chunk) => {
+      const ids = transIds(chunk.length);
+      const byId = new Map(chunk.map((t, n) => [ids[n], t]));
       chunk.forEach(t => transState.pending.add(t.h));
       const res = await callBridge(
-        { type: 'translate', items: chunk.map((t, n) => ({ i: n, text: t.cue.text })) },
+        { type: 'translate', items: chunk.map((t, n) => ({ i: ids[n], text: t.cue.text })) },
         TRANS_TIMEOUT_MS,
       );
       chunk.forEach(t => transState.pending.delete(t.h));
@@ -1271,12 +1294,18 @@
       recordUsage(res.usage);
 
       const sents = {};
+      let bogus = 0;
       for (const item of res.items || []) {
-        const t = chunk[item.i];
+        const t = byId.get(item.i);
         const text = (item.t || '').trim();
-        if (!t || !text) continue;
+        if (!t) { bogus++; continue; }
+        if (!text) continue;
         transState.map.set(t.h, text);
         sents[t.h] = text;
+      }
+      if (bogus) {
+        console.warn(`[EchoLoop] 這批有 ${bogus} 筆譯文的編號不在送出的清單裡，` +
+          '已整批丟棄重送（模型把索引重新編號了，照收會讓譯文整排錯位）');
       }
       markTranslatedRows();   // 這一批（含重複出現的同一句）的「譯」鈕點亮
 
