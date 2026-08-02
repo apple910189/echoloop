@@ -292,16 +292,21 @@
 .el-cue-text {
   flex: 1;
   min-width: 0;
+  overflow-wrap: anywhere;    /* 字幕裡的長網址不該把整欄撐寬 */
 }
 
-/* 譯文：整列獨佔，縮排對齊英文字 */
+/* 譯文：整列獨佔，稍微縮排與英文原句區隔。
+   縮排一定要用 padding + border-box，不能用 margin —— margin 是加在
+   flex-basis「之外」的，`flex: 0 0 100%` 再配 `margin-left: 34px` 等於
+   每一行都比側欄寬 34px，側欄因此長出橫向捲軸（v0.11.0 以前就是這樣）。 */
 .el-cue-trans {
+  box-sizing: border-box;
   flex: 0 0 100%;
-  margin-left: 34px;
+  padding-left: 26px;
   color: #ffd591;
   font-size: 13px;
   line-height: 1.5;
-  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 /* 狀態文字（翻譯中…／失敗／未設定金鑰）不要看起來像譯文 */
@@ -539,6 +544,6 @@
 }
 
 #el-sidebar.el-mobile .el-cue-trans {
-  margin-left: 0;
+  padding-left: 0;    /* 手機版寬度本來就緊，不縮排 */
   font-size: 15px;
 }
