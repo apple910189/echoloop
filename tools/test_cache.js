@@ -70,6 +70,13 @@ function check(name, cond, extra) {
   check('讀回整包', r.entry.words.mean === '刻薄' && r.entry.words.run === '經營', r.entry);
   check('不同影片互不干擾', (await send({ type: 'videoGet', key: 'zzz|en' })).entry === null);
 
+  console.log('整句翻譯：一次只翻一句，寫入必須是併入');
+  await send({ type: 'transPut', key: 'abc123|en', sents: { h1: '第一句' } });
+  await send({ type: 'transPut', key: 'abc123|en', sents: { h2: '第二句' } });
+  r = await send({ type: 'transGet', key: 'abc123|en' });
+  check('後寫入不蓋掉先前翻過的句子', r.entry.sents.h1 === '第一句' && r.entry.sents.h2 === '第二句', r.entry);
+  check('沒翻過的影片回 null', (await send({ type: 'transGet', key: 'zzz|en' })).entry === null);
+
   console.log('匯入：合併而非覆蓋');
   const imp1 = await send({
     type: 'cacheImport',
@@ -91,10 +98,24 @@ function check(name, cond, extra) {
   const imp2 = await send({ type: 'cacheImport', data: { words: { fresh: { g: '新鮮', v: 3, ts: 2 } }, videos: {} } });
   check('重複匯入不會重算既有的字', imp2.added === 1 && imp2.updated === 0, imp2);
 
+  const imp3 = await send({
+    type: 'cacheImport',
+    data: {
+      words: {},
+      videos: {},
+      trans: { 'abc123|en': { sents: { h1: '別的版本', h3: '第三句' }, ts: 9e12 } },
+    },
+  });
+  check('匯入翻譯：只補沒有的句子', imp3.sents === 1, imp3);
+  r = await send({ type: 'transGet', key: 'abc123|en' });
+  check('自己翻過的句子不被匯入蓋掉', r.entry.sents.h1 === '第一句', r.entry);
+  check('匯入補上缺的句子', r.entry.sents.h3 === '第三句', r.entry);
+
   console.log('匯出');
   const exp = await send({ type: 'cacheExport' });
   check('匯出全部全域字', Object.keys(exp.words).length === 4, Object.keys(exp.words));
   check('匯出單片字', Object.keys(exp.videos).length === 1, Object.keys(exp.videos));
+  check('匯出翻譯', Object.keys(exp.trans['abc123|en'].sents).length === 3, exp.trans);
   check('vidIndex 這類內部鍵不混進詞庫', !exp.words.vidIndex && !exp.videos.vidIndex);
 
   console.log('單片快取汰換：上限 60 部');
@@ -106,6 +127,9 @@ function check(name, cond, extra) {
   check('最舊的被汰換', (await send({ type: 'videoGet', key: 'v0|en' })).entry === null);
   check('最新的還在', (await send({ type: 'videoGet', key: 'v64|en' })).entry !== null);
   check('全域字義不受影片汰換影響', stats.words === 4, stats);
+  check('字義汰換不影響翻譯（兩條佇列分開）',
+    (await send({ type: 'transGet', key: 'abc123|en' })).entry !== null);
+  check('統計回報已翻句數', stats.sents === 3, stats);
 
   console.log(failed ? `\n${failed} 項失敗` : '\n全部通過');
   process.exit(failed ? 1 : 0);
