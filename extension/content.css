@@ -214,6 +214,7 @@
 
 .el-cue {
   display: flex;
+  flex-wrap: wrap;          /* 譯文另起一整列 */
   align-items: flex-start;
   gap: 6px;
   padding: 5px 10px;
@@ -246,6 +247,19 @@
   font-size: 12px;
 }
 
+.el-cue-tr {
+  flex-shrink: 0;
+  padding: 0 6px;
+  font-size: 12px;
+}
+
+/* 已顯示譯文的句子：按鈕點亮，捲動時一眼看得出哪幾句翻過 */
+.el-cue-tr-on {
+  background: #2a4d6e;
+  border-color: #3ea6ff;
+  color: #cfe8ff;
+}
+
 .el-cue-time {
   flex-shrink: 0;
   color: #3ea6ff;
@@ -256,6 +270,23 @@
 
 .el-cue-text {
   flex: 1;
+  min-width: 0;
+}
+
+/* 譯文：整列獨佔，縮排對齊英文字 */
+.el-cue-trans {
+  flex: 0 0 100%;
+  margin-left: 34px;
+  color: #ffd591;
+  font-size: 13px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+/* 狀態文字（翻譯中…／失敗／未設定金鑰）不要看起來像譯文 */
+.el-cue-trans-note {
+  color: #999;
+  font-style: italic;
 }
 
 .el-empty {
@@ -467,7 +498,13 @@
   font-size: 15px;
 }
 
-#el-sidebar.el-mobile .el-cue-loop {
+#el-sidebar.el-mobile .el-cue-loop,
+#el-sidebar.el-mobile .el-cue-tr {
   min-height: 32px;
   min-width: 40px;
+}
+
+#el-sidebar.el-mobile .el-cue-trans {
+  margin-left: 0;
+  font-size: 15px;
 }

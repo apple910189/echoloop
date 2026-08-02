@@ -64,6 +64,41 @@ const GLOSS_SCHEMA = {
   additionalProperties: false,
 };
 
+// ---------- 整句翻譯 ----------
+//
+// 與詞義查詢刻意分開：詞義是「開側欄就整批預跑」（每個字很便宜、而且整部片
+// 都會用到），翻譯是「使用者點某一句才問」—— 一部影片幾百句，全翻的錢沒必要
+// 在使用者開口之前就先付掉。翻過的句子存進單片快取，重看不必再付一次。
+
+const TRANS_SYSTEM =
+  '你是英語學習輔助工具。使用者會給你數行英文字幕，每行是「索引 TAB 英文句子」。' +
+  '請把每一句翻成自然的台灣繁體中文。規則：\n' +
+  '(1) 一句對一句，不要合併也不要拆開。\n' +
+  '(2) 口語就翻成口語，不要書面化；語氣詞、俚語照原意翻。\n' +
+  '(3) 只回譯文，不要附原文、不要註解、不要拼音、不要解釋文法。\n' +
+  '(4) 專有名詞用慣用中文譯名；沒有慣用譯名就保留原文。\n' +
+  '(5) 自動字幕可能沒有標點或有辨識錯誤，依上下文合理判讀，不要逐字硬翻。';
+
+const TRANS_SCHEMA = {
+  type: 'object',
+  properties: {
+    items: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          i: { type: 'integer' },
+          t: { type: 'string' },
+        },
+        required: ['i', 't'],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ['items'],
+  additionalProperties: false,
+};
+
 // 金鑰只有一個來源：data/dev-key.json，由 tools/sync_key.py 從 .env 產生。
 // .env 是唯一真相（CLAUDE.md 的規範），該檔案已列入 .gitignore。
 //
@@ -114,14 +149,11 @@ async function getWordlist() {
   return wordlistCache;
 }
 
-// entries: [{ i, word, ctx }]
-async function requestGloss(entries) {
+// 詞義與翻譯共用同一條請求路徑 —— 錯誤處理（401 的真正原因、429 的 retry-after、
+// refusal、JSON 解析）只該有一份。
+async function callClaude({ system, schema, payload, maxTokens }) {
   const key = await getKey();
   if (!key) return { ok: false, code: 'nokey' };
-
-  const payload = entries
-    .map(e => `${e.i}\t${e.word}\t${(e.ctx || '').slice(0, 200)}`)
-    .join('\n');
 
   let res;
   try {
@@ -138,10 +170,10 @@ async function requestGloss(entries) {
       },
       body: JSON.stringify({
         model: MODEL,
-        max_tokens: MAX_TOKENS,
-        system: SYSTEM_PROMPT,
+        max_tokens: maxTokens || MAX_TOKENS,
+        system,
         // 保證回傳可解析的 JSON —— 省掉格式壞掉時的重試成本
-        output_config: { format: { type: 'json_schema', schema: GLOSS_SCHEMA } },
+        output_config: { format: { type: 'json_schema', schema } },
         messages: [{ role: 'user', content: payload }],
       }),
     });
@@ -194,6 +226,26 @@ async function requestGloss(entries) {
   };
 }
 
+// entries: [{ i, word, ctx }] → items: [{ i, g, amb }]
+function requestGloss(entries) {
+  return callClaude({
+    system: SYSTEM_PROMPT,
+    schema: GLOSS_SCHEMA,
+    payload: entries.map(e => `${e.i}\t${e.word}\t${(e.ctx || '').slice(0, 200)}`).join('\n'),
+  });
+}
+
+// items: [{ i, text }] → items: [{ i, t }]
+function requestTranslate(items) {
+  return callClaude({
+    system: TRANS_SYSTEM,
+    schema: TRANS_SCHEMA,
+    // 一句中文約 60 個 token；抓 120 留餘裕，免得長句被 max_tokens 截斷
+    maxTokens: Math.min(MAX_TOKENS, 200 + items.length * 120),
+    payload: items.map(e => `${e.i}\t${(e.text || '').replace(/\s+/g, ' ').slice(0, 600)}`).join('\n'),
+  });
+}
+
 // ---------- 詞義快取：存在擴充功能自己的空間 ----------
 //
 // 快取原本放在 content.js 的 IndexedDB，那是 youtube.com 的 origin storage：
@@ -205,6 +257,8 @@ async function requestGloss(entries) {
 //   g:<word>          → { g, v, ts }              全域字義，跨影片共用（只收非多義字）
 //   vid:<id>|<lang>   → { words: {w:g}, v, ts }   單片字義，含多義字（語境＝這部影片）
 //   vidIndex          → [key, …]                  依最近使用排序，超量時汰換最舊的
+//   tr:<id>|<lang>    → { sents: {hash:譯文}, ts } 單片整句翻譯（使用者點過的那些句子）
+//   trIndex           → [key, …]                  同上，翻譯自己的汰換佇列
 //
 // 多義字（mean / run / right）之所以不能進全域層：它們的意思會隨影片改變，
 // 存進去就會在別部影片給出錯的語境義。但同一部影片裡語境不變，所以放進單片層
@@ -212,6 +266,8 @@ async function requestGloss(entries) {
 const CACHE_PREFIX = 'g:';
 const VIDEO_PREFIX = 'vid:';
 const VIDEO_INDEX_KEY = 'vidIndex';
+const TRANS_PREFIX = 'tr:';
+const TRANS_INDEX_KEY = 'trIndex';
 const MAX_VIDEOS = 60;      // 一部影片約 10KB，60 部遠低於 local 的 10MB 上限
 
 function newer(a, b) {
@@ -245,13 +301,20 @@ async function cachePut(entries) {
 
 // 讀寫都算「用過」。只看寫入的話，反覆重看的影片會因為不再寫入而被汰換掉，
 // 那正好是最該留著的那些。
-async function touchVideo(key) {
-  const stored = await chrome.storage.local.get(VIDEO_INDEX_KEY);
-  const idx = Array.isArray(stored[VIDEO_INDEX_KEY]) ? stored[VIDEO_INDEX_KEY] : [];
+//
+// 字義與翻譯各有一條佇列（indexKey 不同）：兩者混在同一條的話，翻譯多的人
+// 會把字義擠掉，反之亦然，而它們是分開計費的兩筆錢。
+async function touchLru(indexKey, key) {
+  const stored = await chrome.storage.local.get(indexKey);
+  const idx = Array.isArray(stored[indexKey]) ? stored[indexKey] : [];
   const next = [key, ...idx.filter(k => k !== key)];
   const drop = next.slice(MAX_VIDEOS);
   if (drop.length) await chrome.storage.local.remove(drop);
-  await chrome.storage.local.set({ [VIDEO_INDEX_KEY]: next.slice(0, MAX_VIDEOS) });
+  await chrome.storage.local.set({ [indexKey]: next.slice(0, MAX_VIDEOS) });
+}
+
+function touchVideo(key) {
+  return touchLru(VIDEO_INDEX_KEY, key);
 }
 
 async function videoGet(key) {
@@ -270,18 +333,44 @@ async function videoPut(key, words, v) {
   return Object.keys(words).length;
 }
 
+// ---------- 整句翻譯快取 ----------
+//
+// 一次只翻一句（使用者點哪句翻哪句），所以寫入一律是「併入」而不是覆蓋 ——
+// 覆蓋會把同一部影片先前翻過的句子全部弄丟，等於重付一次錢。
+
+async function transGet(key) {
+  const k = TRANS_PREFIX + key;
+  const got = await chrome.storage.local.get(k);
+  const entry = got[k];
+  if (!entry || !entry.sents) return null;
+  touchLru(TRANS_INDEX_KEY, k);
+  return entry;
+}
+
+async function transPut(key, sents) {
+  const k = TRANS_PREFIX + key;
+  const got = await chrome.storage.local.get(k);
+  const merged = Object.assign({}, got[k]?.sents || {}, sents);
+  await chrome.storage.local.set({ [k]: { sents: merged, ts: Date.now() } });
+  await touchLru(TRANS_INDEX_KEY, k);
+  return Object.keys(merged).length;
+}
+
 async function cacheExport() {
   const all = await chrome.storage.local.get(null);
   const words = {};
   const videos = {};
+  const trans = {};
   for (const [k, val] of Object.entries(all)) {
     if (k.startsWith(CACHE_PREFIX)) {
       if (val && val.g) words[k.slice(CACHE_PREFIX.length)] = { g: val.g, v: val.v || 0, ts: val.ts || 0 };
     } else if (k.startsWith(VIDEO_PREFIX)) {
       if (val && val.words) videos[k.slice(VIDEO_PREFIX.length)] = val;
+    } else if (k.startsWith(TRANS_PREFIX)) {
+      if (val && val.sents) trans[k.slice(TRANS_PREFIX.length)] = val;
     }
   }
-  return { words, videos };
+  return { words, videos, trans };
 }
 
 // 合併而非覆蓋 —— 匯入別人的詞庫不該弄丟自己已經查過的字。
@@ -320,7 +409,24 @@ async function cacheImport(data) {
     await touchVideo(k);
   }
 
-  return { added, updated, skipped };
+  // 翻譯以「句子」為單位合併：整包比新舊會讓句數少的那邊整包消失，
+  // 而每一句都是分開付過錢的。已經有的句子保留自己的版本。
+  const trans = (data && data.trans) || {};
+  let sents = 0;
+  for (const [key, entry] of Object.entries(trans)) {
+    if (!entry || !entry.sents) continue;
+    const k = TRANS_PREFIX + key;
+    const got = await chrome.storage.local.get(k);
+    const cur = got[k]?.sents || {};
+    const merged = Object.assign({}, entry.sents, cur);   // 已有的優先
+    const gain = Object.keys(merged).length - Object.keys(cur).length;
+    if (!gain) continue;
+    await chrome.storage.local.set({ [k]: { sents: merged, ts: Date.now() } });
+    await touchLru(TRANS_INDEX_KEY, k);
+    sents += gain;
+  }
+
+  return { added, updated, skipped, sents };
 }
 
 async function cacheStats() {
@@ -331,13 +437,21 @@ async function cacheStats() {
     : Object.keys(await chrome.storage.local.get(null));
   let words = 0;
   let videos = 0;
+  const transKeys = [];
   for (const k of keys) {
     if (k.startsWith(CACHE_PREFIX)) words++;
     else if (k.startsWith(VIDEO_PREFIX)) videos++;
+    else if (k.startsWith(TRANS_PREFIX)) transKeys.push(k);
+  }
+  // 翻譯只數句數（最多 60 個鍵，讀值不貴），因為那才是「已經付過錢的量」
+  let sents = 0;
+  if (transKeys.length) {
+    const got = await chrome.storage.local.get(transKeys);
+    for (const k of transKeys) sents += Object.keys(got[k]?.sents || {}).length;
   }
   let bytes = 0;
   try { bytes = await chrome.storage.local.getBytesInUse(null); } catch (e) { /* 非必要 */ }
-  return { words, videos, bytes };
+  return { words, videos, sents, bytes };
 }
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -350,6 +464,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     }
     requestGloss(msg.entries).then(sendResponse);
     return true;   // 非同步回覆
+  }
+
+  if (msg.type === 'translate') {
+    if (!Array.isArray(msg.items) || !msg.items.length) {
+      sendResponse({ ok: false, code: 'badreq' });
+      return false;
+    }
+    requestTranslate(msg.items).then(sendResponse);
+    return true;
   }
 
   if (msg.type === 'wordlist') {
@@ -389,6 +512,18 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === 'videoPut') {
     if (typeof msg.key !== 'string' || !msg.words) { sendResponse({ ok: false, code: 'badreq' }); return false; }
     videoPut(msg.key, msg.words, msg.v).then(n => sendResponse({ ok: true, count: n })).catch(e => sendResponse(fail(e)));
+    return true;
+  }
+
+  if (msg.type === 'transGet') {
+    if (typeof msg.key !== 'string') { sendResponse({ ok: false, code: 'badreq' }); return false; }
+    transGet(msg.key).then(entry => sendResponse({ ok: true, entry })).catch(e => sendResponse(fail(e)));
+    return true;
+  }
+
+  if (msg.type === 'transPut') {
+    if (typeof msg.key !== 'string' || !msg.sents) { sendResponse({ ok: false, code: 'badreq' }); return false; }
+    transPut(msg.key, msg.sents).then(n => sendResponse({ ok: true, count: n })).catch(e => sendResponse(fail(e)));
     return true;
   }
 
