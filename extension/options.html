@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <title>EchoLoop 設定</title>
+  <style>
+    /* 這一頁跑在 extension 的 origin 上，跟 content.css 沒有關係，
+       所以樣式自成一格、不從那邊沿用。 */
+    :root {
+      color-scheme: light dark;
+      --bg: #fff;
+      --fg: #1a1a1a;
+      --muted: #666;
+      --line: #ddd;
+      --accent: #c00;
+      --ok: #128a12;
+      --err: #c00;
+      --field: #fff;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #1c1c1e; --fg: #e8e8ea; --muted: #9a9a9e; --line: #3a3a3c;
+        --accent: #ff5a5a; --ok: #4ec94e; --err: #ff6b6b; --field: #2c2c2e;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 32px 24px;
+      font: 14px/1.6 -apple-system, "Noto Sans TC", "PingFang TC", sans-serif;
+      background: var(--bg); color: var(--fg);
+    }
+    main { max-width: 460px; margin: 0 auto; }
+    h1 { font-size: 20px; margin: 0 0 4px; }
+    h1 .ver { font-size: 12px; font-weight: normal; color: var(--muted); margin-left: 6px; }
+    .sub { color: var(--muted); margin: 0 0 28px; }
+    section {
+      border: 1px solid var(--line); border-radius: 10px;
+      padding: 18px 20px; margin-bottom: 18px;
+    }
+    h2 { font-size: 14px; margin: 0 0 14px; }
+    label { display: block; font-size: 13px; margin-bottom: 4px; color: var(--muted); }
+    input[type=email], input[type=password] {
+      width: 100%; padding: 8px 10px; margin-bottom: 12px;
+      border: 1px solid var(--line); border-radius: 6px;
+      background: var(--field); color: var(--fg); font-size: 14px;
+    }
+    button {
+      padding: 8px 16px; border: 1px solid var(--line); border-radius: 6px;
+      background: var(--field); color: var(--fg); font-size: 14px; cursor: pointer;
+    }
+    button:hover:not(:disabled) { border-color: var(--muted); }
+    button:disabled { opacity: .5; cursor: default; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .row { display: flex; gap: 10px; align-items: center; }
+    .msg { margin-top: 12px; font-size: 13px; min-height: 1.6em; }
+    .msg.err { color: var(--err); white-space: pre-wrap; }
+    .msg.ok { color: var(--ok); }
+    dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; margin: 0; }
+    dt { color: var(--muted); }
+    dd { margin: 0; word-break: break-all; }
+    code {
+      font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+      background: var(--field); border: 1px solid var(--line);
+      border-radius: 4px; padding: 1px 5px;
+    }
+    pre {
+      font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+      background: var(--field); border: 1px solid var(--line);
+      border-radius: 6px; padding: 10px 12px; overflow-x: auto; margin: 8px 0 0;
+    }
+    .hidden { display: none; }
+    .note { color: var(--muted); font-size: 13px; margin: 12px 0 0; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>EchoLoop<span class="ver" id="version"></span></h1>
+  <p class="sub">雲端紀錄：提問歷史、詞義與翻譯的備份、跨裝置同步。</p>
+
+  <!-- 還沒跑 tools/sync_supabase.py -->
+  <section id="unconfigured" class="hidden">
+    <h2>還沒接上雲端</h2>
+    <p class="note" style="margin-top:0">
+      找不到 <code>data/supabase.json</code>。外掛其他功能都正常，只是不會留紀錄。
+      要開啟的話，在專案目錄執行：
+    </p>
+    <pre>python3 tools/sync_supabase.py</pre>
+    <p class="note">跑完回到 <code>chrome://extensions</code> 重新載入 EchoLoop，再重整這一頁。</p>
+  </section>
+
+  <!-- 已設定、未登入 -->
+  <section id="signin" class="hidden">
+    <h2>登入</h2>
+    <form id="form">
+      <label for="email">Email</label>
+      <input type="email" id="email" autocomplete="username" required>
+      <label for="password">密碼</label>
+      <input type="password" id="password" autocomplete="current-password" required>
+      <button type="submit" class="primary" id="submit">登入</button>
+    </form>
+    <div class="msg" id="signin-msg"></div>
+    <p class="note">
+      這個專案關閉了註冊。帳號要在 Supabase 後台
+      Authentication → Users → Add user 建立。
+    </p>
+  </section>
+
+  <!-- 已登入 -->
+  <section id="account" class="hidden">
+    <h2>帳號</h2>
+    <dl>
+      <dt>已登入</dt><dd id="who"></dd>
+      <dt>專案</dt><dd id="project"></dd>
+      <dt>待同步</dt><dd id="queue"></dd>
+    </dl>
+    <div class="row" style="margin-top:16px">
+      <button id="signout">登出</button>
+      <button id="flush">立即同步</button>
+    </div>
+    <div class="msg" id="account-msg"></div>
+    <p class="note">
+      登出只影響這台裝置，雲端的紀錄不會刪除。未登入時外掛照常運作，只是不留紀錄。
+    </p>
+  </section>
+</main>
+<script src="supabase.js"></script>
+<script src="options.js"></script>
+</body>
+</html>

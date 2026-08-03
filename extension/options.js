@@ -1,0 +1,139 @@
+// EchoLoop 設定頁 —— 登入與同步狀態。
+//
+// 登入為什麼放在這裡而不是 YouTube 頁面上的面板：content.js 跑在 MAIN world，
+// YouTube 上任何頁面腳本都讀得到它碰過的東西。這一頁跑在 extension 自己的
+// origin，隔離乾淨，是這個擴充功能裡唯一適合輸入密碼的地方。
+
+(() => {
+  'use strict';
+
+  const sb = self.EchoLoopSupabase;
+  const $ = (id) => document.getElementById(id);
+
+  const show = (id, on) => $(id).classList.toggle('hidden', !on);
+
+  function say(el, text, kind) {
+    const node = $(el);
+    node.textContent = text || '';
+    node.className = 'msg' + (kind ? ' ' + kind : '');
+  }
+
+  async function queueLength() {
+    try {
+      const got = await chrome.storage.local.get('syncQueue');
+      const q = got.syncQueue;
+      return Array.isArray(q) ? q.length : 0;
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  function describeQueue(n) {
+    if (n === 0) return '沒有待送的項目';
+    return `${n} 筆等著送上去`;
+  }
+
+  async function render() {
+    try {
+      $('version').textContent = 'v' + chrome.runtime.getManifest().version;
+    } catch (e) { /* 版本顯示失敗不重要 */ }
+
+    const conf = await sb.loadConfig();
+    if (!conf) {
+      show('unconfigured', true);
+      show('signin', false);
+      show('account', false);
+      return;
+    }
+
+    const state = await sb.authState();
+    show('unconfigured', false);
+    show('signin', !state.signedIn);
+    show('account', state.signedIn);
+
+    if (state.signedIn) {
+      $('who').textContent = (state.user && state.user.email) || '（讀不到 email）';
+      $('project').textContent = conf.url.replace(/^https?:\/\//, '');
+      $('queue').textContent = describeQueue(await queueLength());
+    } else {
+      // 有設定但沒登入 —— 把 email 欄位的焦點準備好，這頁只有一件事要做
+      $('email').focus();
+    }
+  }
+
+  $('form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const email = $('email').value.trim();
+    const password = $('password').value;
+    if (!email || !password) return;
+
+    $('submit').disabled = true;
+    say('signin-msg', '登入中…');
+
+    const r = await sb.signIn(email, password);
+
+    $('submit').disabled = false;
+    // 不論成敗都把密碼欄清掉：成功的話它沒有用處了，失敗的話使用者要重打，
+    // 而留著一個看不見內容的欄位只會讓人不確定自己改到了沒有
+    $('password').value = '';
+
+    if (r.ok) {
+      say('signin-msg', '', '');
+      await render();
+      return;
+    }
+
+    // 把伺服器的說法原樣帶出來，不要翻譯成「登入失敗」了事 ——
+    // 「帳號還沒確認 email」跟「密碼打錯」是兩件完全不同的事，
+    // 而使用者只有從這行字才分得出來。
+    const hint = {
+      auth: '帳號或密碼不對。帳號要在 Supabase 後台 Authentication → Users 建立，'
+          + '而且要勾 Auto Confirm User。',
+      network: '連不上。檢查網路，以及 .env 的 SUPABASE_URL 是否正確。',
+      noconfig: '還沒執行 tools/sync_supabase.py。',
+    }[r.code];
+
+    say('signin-msg', (r.error || '登入失敗') + (hint ? '\n' + hint : ''), 'err');
+  });
+
+  $('signout').addEventListener('click', async () => {
+    $('signout').disabled = true;
+    await sb.signOut();
+    $('signout').disabled = false;
+    say('account-msg', '', '');
+    await render();
+  });
+
+  $('flush').addEventListener('click', async () => {
+    $('flush').disabled = true;
+    say('account-msg', '同步中…');
+    let res = null;
+    try {
+      res = await chrome.runtime.sendMessage({ type: 'syncFlush' });
+    } catch (e) {
+      res = { ok: false, error: String(e && e.message || e) };
+    }
+    $('flush').disabled = false;
+
+    const left = await queueLength();
+    $('queue').textContent = describeQueue(left);
+
+    if (res && res.ok) {
+      say('account-msg', res.sent ? `送出 ${res.sent} 筆。` : '沒有待送的項目。', 'ok');
+    } else {
+      say('account-msg', '同步失敗：' + ((res && res.error) || '未知原因')
+                       + '\n項目留在佇列裡，下次會再試。', 'err');
+    }
+  });
+
+  // storage 改變時更新待同步數字 —— 面板那邊查一次詞就會多幾筆，
+  // 開著這一頁的時候看得到它動比較安心
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local' || !changes.syncQueue) return;
+    const q = changes.syncQueue.newValue;
+    const el = $('queue');
+    if (el) el.textContent = describeQueue(Array.isArray(q) ? q.length : 0);
+  });
+
+  render();
+})();
