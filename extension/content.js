@@ -1041,6 +1041,7 @@
     vkey: '',             // runtime 目前對應的「影片|字幕軌」，換了就清空
     wordlist: null,       // 打包的常用字表（word → 詞義）
     hasBridge: null,      // null = 還沒探測
+    bridgeCode: '',       // 最後一次探測失敗的原因，顯示在錯誤訊息裡
     hasKey: false,
     runId: 0,             // 換影片時遞增，用來取消還在跑的預跑
     status: '',           // 顯示在面板上的狀態文字
@@ -1089,11 +1090,26 @@
       if (res && res.ok) {
         glossState.hasBridge = true;
         glossState.hasKey = Boolean(res.hasKey);
+        glossState.bridgeCode = '';
         return true;
       }
+      glossState.bridgeCode = (res && res.code) || 'unknown';
     }
     glossState.hasBridge = false;
     return false;
+  }
+
+  // 斷線的四種原因以前都印同一句話，每次都得重走一遍排查。把 code 一起帶出來：
+  //   notransport = 沒人接（bridge.js 沒載入 —— iOS userscript，或網址不在
+  //                 manifest 的 matches 裡）
+  //   bridge      = bridge 在，但 chrome.runtime 已失效（擴充功能剛重載，
+  //                 且自動重新注入沒成功）
+  //   storage     = service worker 活著，是它那側出錯
+  //   reconnect   = 橋接剛重新接上、請求被中止；再試一次就好
+  function noBridgeMsg(what) {
+    return glossState.bridgeCode
+      ? `此環境不支援${what}（${glossState.bridgeCode}）`
+      : `此環境不支援${what}`;
   }
 
   // ---------- 生字快取：IndexedDB（備援） ----------
@@ -1575,7 +1591,7 @@
 
   // 阻擋 LLM 查詢的原因（沒有就回 null）。詞義 hover 與整句翻譯共用同一組判斷。
   function llmBlockReason() {
-    if (!glossState.hasBridge) return '此環境不支援查詢';
+    if (!glossState.hasBridge) return noBridgeMsg('查詢');
     if (!glossState.hasKey) return '請先設定金鑰：.env 加 ANTHROPIC_API_KEY，再跑 tools/sync_key.py';
     if (glossState.disabled) return '金鑰驗證失敗，請檢查 .env';
     if (Date.now() < glossState.pausedUntil) return '查詢暫停中（速率限制）';
@@ -1598,7 +1614,7 @@
 
     showTrans(row, '翻譯中…', true);
     if (!(await probeBridge())) {
-      showTrans(row, '此環境不支援翻譯', true);
+      showTrans(row, noBridgeMsg('翻譯'), true);
       return;
     }
     const blocked = llmBlockReason();
@@ -1749,7 +1765,7 @@
     }
     if (!uniq.length) { setTransStatus('全部已翻譯'); updateTransAllBtn(); return; }
 
-    if (!(await probeBridge()) || !alive()) { setTransStatus('此環境不支援翻譯'); return; }
+    if (!(await probeBridge()) || !alive()) { setTransStatus(noBridgeMsg('翻譯')); return; }
     const blocked = llmBlockReason();
     if (blocked) { setTransStatus(blocked); return; }
 
