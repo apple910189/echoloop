@@ -17,10 +17,15 @@ let listener = null;
 
 const chrome = {
   action: { onClicked: { addListener() {} } },
-  scripting: { executeScript() {} },
+  scripting: { executeScript: async () => [] },
+  tabs: { query: async () => [] },
   runtime: {
     getURL: (p) => p,
     onMessage: { addListener: (fn) => { listener = fn; } },
+    // 重載後自動重新注入 bridge 用的（見 background.js 的 reinjectBridge）。
+    // 這支測試不驗那條路徑，但少了樁 background.js 會在 top-level 就掛掉。
+    onInstalled: { addListener() {} },
+    onStartup: { addListener() {} },
   },
   storage: {
     local: {

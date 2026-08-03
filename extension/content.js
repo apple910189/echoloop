@@ -1065,6 +1065,27 @@
     entry.resolve(msg.payload);
   });
 
+  // bridge.js 上線的廣播。兩種時機收得到：
+  //   1. 一般載入 —— 兩支 content script 的順序沒有保證，這支可能已經先送出探測
+  //      而對面還沒註冊 listener，那則請求等於丟進黑洞
+  //   2. 擴充功能重載後 background.js 重新注入 bridge
+  // 兩種都一樣處理：把探測結論作廢、把等在半路的請求就地失敗（不然要卡滿逾時
+  // 才會醒），下一次查詢就會重新探測。第 2 種正是「不必重新整理分頁」的關鍵 ——
+  // 這支跑在 MAIN world，擴充功能重載殺不到它，壞掉的只有對面那半座橋。
+  window.addEventListener('message', (event) => {
+    if (event.source !== window) return;
+    const msg = event.data;
+    if (!msg || msg.type !== 'echoloop-gloss-ready') return;
+    if (glossState.hasBridge === true) return;
+    glossState.hasBridge = null;
+    glossState.bridgeCode = '';
+    for (const entry of bridgePending.values()) {
+      clearTimeout(entry.timer);
+      entry.resolve({ ok: false, code: 'reconnect' });
+    }
+    bridgePending.clear();
+  });
+
   function callBridge(payload, timeoutMs = BRIDGE_TIMEOUT_MS) {
     return new Promise((resolve) => {
       const reqId = `el-${Date.now()}-${bridgeSeq++}`;

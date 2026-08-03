@@ -12,7 +12,21 @@
   const REQ = 'echoloop-gloss-req';
   const RES = 'echoloop-gloss-res';
 
+  // 擴充功能重載後，background.js 會把這支重新注入已開的分頁（見 reinjectBridge）。
+  // 麻煩在於舊的那份可能還掛在同一個 ISOLATED world 的 window 上 —— 它的
+  // chrome.runtime 已經失效，卻會搶先回一個失敗，把新的那份蓋掉。用世代編號讓
+  // 舊實例自己退場：每次注入都 +1，閉包裡看到編號對不上就什麼都不做。
+  //
+  // （Chrome 若在重載時直接拆掉整個 isolated world，編號會從頭算起、舊 listener
+  // 也一併消失 —— 那條路徑本來就沒問題，這裡兩種情況都蓋到。）
+  //
+  // 判斷只看世代、不看 chrome.runtime.id：孤兒若是現場唯一一份（重新注入失敗），
+  // 就該讓它照原路回 code:'bridge'，使用者才知道是擴充功能失效、不是沒載入。
+  const GEN = (window.__echoloopBridgeGen = (window.__echoloopBridgeGen || 0) + 1);
+  const stale = () => GEN !== window.__echoloopBridgeGen;
+
   window.addEventListener('message', (event) => {
+    if (stale()) return;
     // 只收本頁自己發出的訊息；別的 frame 或外部網站發來的一律忽略
     if (event.source !== window) return;
     const msg = event.data;
@@ -39,7 +53,8 @@
     }
   });
 
-  // 讓 MAIN world 知道橋接就緒。userscript（iOS）沒有這支，
-  // content.js 會據此把 LLM 查詢關掉、只用本地詞表。
+  // 讓 MAIN world 知道橋接就緒 —— content.js 收到會把「探測不到 bridge」的結論
+  // 作廢並重新探測。重載擴充功能後不必重新整理分頁，靠的就是這一則廣播。
+  // userscript（iOS）沒有這支，那邊 LLM 查詢維持關閉、只用本地詞表。
   window.postMessage({ type: 'echoloop-gloss-ready' }, window.location.origin);
 })();

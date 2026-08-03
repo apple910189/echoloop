@@ -25,7 +25,8 @@
     "storage"
   ],
   "host_permissions": [
-    "https://api.anthropic.com/*"
+    "https://api.anthropic.com/*",
+    "*://www.youtube.com/*"
   ],
   "content_scripts": [
     {

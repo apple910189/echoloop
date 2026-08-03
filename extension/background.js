@@ -17,11 +17,47 @@ chrome.action.onClicked.addListener((tab) => {
 // anthropic-dangerous-direct-browser-access header（見 requestGloss 裡的說明）。
 
 // 清掉舊版面板按鈕可能留在 storage 裡的金鑰。留著不會被讀到，但清掉比較乾淨。
+//
+// 包一層 try：`a?.b?.c().catch()` 的 ?. 只保護到 b，保護不到後面那個 .catch ——
+// 少了 storage 權限時整串會短路成 undefined，然後在 top-level 拋 TypeError，
+// service worker 直接起不來。症狀是所有查詢都回「此環境不支援查詢」，而且看不出
+// 跟這一行有關。這裡的東西壞掉不該波及任何人。
 try {
   chrome.storage?.local?.remove('anthropicApiKey')?.catch(() => {});
 } catch (e) {
   console.warn('[EchoLoop] 清理舊金鑰失敗（不影響功能）', e);
 }
+
+// ---------- 擴充功能重載後，把 bridge 補回已開的分頁 ----------
+//
+// 重載會讓分頁裡那份 bridge.js 變成孤兒：它還在、還收得到 postMessage，但
+// chrome.runtime 已失效，於是每次查詢都回 {ok:false, code:'bridge'}。以前只能
+// 靠重新整理分頁救回來。這裡改成主動重新注入 —— content.js 跑在 MAIN world，
+// 重載殺不到它，只要把另外半座橋補上就通了。新的 bridge 一上線會廣播 ready，
+// content.js 收到就重新探測。
+async function reinjectBridge() {
+  let tabs = [];
+  try {
+    tabs = await chrome.tabs.query({ url: '*://www.youtube.com/*' });
+  } catch (e) {
+    return;   // 查不到分頁就算了，使用者重新整理一樣能用
+  }
+  for (const tab of tabs) {
+    if (!tab.id) continue;
+    // 分頁可能已關、或處在注入不了的狀態（錯誤頁等）—— 失敗就跳過這一個
+    chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      files: ['bridge.js'],
+      world: 'ISOLATED',
+    }).catch(() => {});
+  }
+}
+
+// onInstalled 在「首次安裝」和「按下重新載入」都會觸發；onStartup 補開機那次。
+// 用 ?. 掛：這是 top-level，少了任何一個事件就整個 service worker 起不來，
+// 而它換來的只是「自動重連沒了」—— 不值得拿整支擴充功能去賭。
+chrome.runtime.onInstalled?.addListener(reinjectBridge);
+chrome.runtime.onStartup?.addListener(reinjectBridge);
 
 const API_URL = 'https://api.anthropic.com/v1/messages';
 const MODEL = 'claude-haiku-4-5';
