@@ -59,6 +59,19 @@ async function reinjectBridge() {
 chrome.runtime.onInstalled?.addListener(reinjectBridge);
 chrome.runtime.onStartup?.addListener(reinjectBridge);
 
+// Supabase 用戶端（session 管理與帶授權的 REST）。掛在 self.EchoLoopSupabase。
+//
+// 包 typeof 判斷是因為 tools/test_cache.js 用 new Function 把這支載進 node 測，
+// 那裡沒有 importScripts。少了它，測試環境會在 top-level 就拋錯 —— 而那支測試
+// 守的是「已經花錢查過的字會不會再被查一次」，不該被雲端功能拖累。
+//
+// 檔案不存在時 importScripts 會拋，一樣包起來：沒接雲端的人一切照舊。
+try {
+  if (typeof importScripts === 'function') importScripts('supabase.js');
+} catch (e) {
+  console.warn('[EchoLoop] 載入 supabase.js 失敗，雲端同步停用（其他功能不受影響）：', e.message);
+}
+
 const API_URL = 'https://api.anthropic.com/v1/messages';
 const MODEL = 'claude-haiku-4-5';
 
@@ -626,6 +639,261 @@ async function cacheStats() {
   return { words, videos, sents, bytes };
 }
 
+// ---------- 雲端同步：寫在本地，背景補送 ----------
+//
+// 讀永遠先讀本地，一格都不能慢，也不能因為斷網或沒登入就不能用。寫則是本地
+// 照寫，另外丟一筆進佇列，service worker 有機會就沖出去，失敗就留著下次再試。
+//
+// 佇列本身也放 chrome.storage.local：SW 隨時會被回收，放在記憶體裡的東西
+// 會跟著消失，而那正是「查了一整部影片的詞，關掉分頁就沒上傳」的原因。
+//
+// ⚠️ bridge.js 是無差別轉送的 —— YouTube 頁面上任何腳本都能對 SW 送訊息。
+//    所以這裡不開放「帶任意查詢字串去讀資料庫」的端點，只開放具名的操作。
+//    RLS 已經把範圍限在使用者自己的資料，這是第二道。
+
+const SYNC_QUEUE_KEY = 'syncQueue';
+const MAX_QUEUE = 2000;      // 一筆約 200–800 bytes，2000 筆仍遠低於 local 的上限
+
+// PostgREST 的衝突策略。這一欄決定「重送會不會把錢算成兩倍」，所以每張表
+// 都要想清楚，不能一律用同一個：
+//
+//   ignore —— on conflict do nothing。append-only 與「有就不覆蓋」的表用這個。
+//             usage_events 尤其重要：重送若變成第二筆，花費就直接翻倍。
+//             translations／gloss 沿用本地既有的語意（background.js 的 transPut
+//             是 Object.assign({}, 舊, 新) ——「已有的優先」）。
+//   merge  —— 真的要覆蓋的表：settings 後寫贏，ask_sessions 的 updated_at 會變，
+//             loops 可以被改。
+const SYNC_TABLES = {
+  ask_sessions: 'merge',
+  ask_messages: 'ignore',
+  usage_events: 'ignore',
+  gloss_global: 'ignore',
+  gloss_video: 'ignore',
+  translations: 'ignore',
+  loops: 'merge',
+  settings: 'merge',
+};
+
+function supa() {
+  // 測試環境（tools/test_cache.js）用 new Function 載入這支，那裡沒有 self，
+  // 也沒有 importScripts —— 少了這層判斷，整個 service worker 在 top-level 就掛掉。
+  return (typeof self !== 'undefined' && self.EchoLoopSupabase) || null;
+}
+
+async function readQueue() {
+  try {
+    const got = await chrome.storage.local.get(SYNC_QUEUE_KEY);
+    return Array.isArray(got[SYNC_QUEUE_KEY]) ? got[SYNC_QUEUE_KEY] : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+async function writeQueue(q) {
+  try {
+    await chrome.storage.local.set({ [SYNC_QUEUE_KEY]: q });
+  } catch (e) {
+    console.warn('[EchoLoop] 同步佇列寫入失敗：', e.message);
+  }
+}
+
+// 佇列的每一次「讀→改→寫」都要排隊做。chrome.storage 沒有交易，而排隊與
+// 沖佇列是同時在跑的：沖到一半時使用者又查了一個字，如果兩邊各自讀一份、
+// 各自寫回去，後寫的那個會把先寫的蓋掉 —— 症狀是「查了一整部影片的詞，
+// 有幾個沒上傳」，而且完全不會報錯。
+//
+// 網路 I/O 一定要留在鎖外面，否則沒訊號時整條查詢流程會被卡住等逾時。
+let queueLock = Promise.resolve();
+
+function withQueue(fn) {
+  const next = queueLock.then(fn, fn);
+  queueLock = next.then(() => {}, () => {});
+  return next;
+}
+
+// 排隊。沒設定雲端或沒登入就直接不排 —— 呼叫端一律當成成功，
+// 因為對使用者來說「這台機器沒接雲端」不是錯誤，本地該做的事都做完了。
+async function syncEnqueue(items) {
+  const sb = supa();
+  if (!sb) return { ok: true, queued: 0 };
+  const conf = await sb.loadConfig();
+  if (!conf) return { ok: true, queued: 0 };
+  const session = await sb.getSession();
+  if (!session || !session.user) return { ok: true, queued: 0 };
+
+  const valid = [];
+  for (const it of (items || [])) {
+    if (!it || !SYNC_TABLES[it.table] || !it.row || typeof it.row !== 'object') continue;
+    valid.push({
+      id: String(it.id || `${it.table}:${Math.random().toString(36).slice(2)}`),
+      // 同一個 id 每次重排都換一個 rev。沖佇列若只認 id，就會發生這件事：
+      // 舊版本正在上傳的途中使用者又改了一次，上傳完成後依 id 刪除，
+      // 把還沒送出去的**新版本**一起刪掉 —— 那次修改就這樣無聲消失。
+      rev: Math.random().toString(36).slice(2) + Date.now().toString(36),
+      table: it.table,
+      // user_id 在排隊當下就蓋章，不是等沖出去才蓋。中間若換了帳號登入，
+      // 這幾筆屬於前一個人，沖的時候會被丟掉而不是記到新帳號頭上。
+      row: Object.assign({}, it.row, { user_id: session.user.id }),
+    });
+  }
+  if (!valid.length) return { ok: true, queued: 0 };
+
+  await withQueue(async () => {
+    const q = await readQueue();
+    // 同一個 id 重複排隊就換掉舊的那筆（例如設定連改兩次，只要送最後的狀態）
+    const byId = new Map(q.map(x => [x.id, x]));
+    for (const it of valid) byId.set(it.id, it);
+    let next = [...byId.values()];
+
+    if (next.length > MAX_QUEUE) {
+      const dropped = next.length - MAX_QUEUE;
+      next = next.slice(-MAX_QUEUE);   // 留新的，丟最舊的
+      console.warn(`[EchoLoop] 同步佇列滿了，丟掉最舊的 ${dropped} 筆。` +
+                   '通常代表已經很久沒連上雲端。');
+    }
+    await writeQueue(next);
+  });
+  return { ok: true, queued: valid.length };
+}
+
+// 同一時間只允許一個沖佇列的動作。兩個並行會把同一批東西送兩次，
+// 而且回寫佇列時互相覆蓋，結果是有些項目永遠送不出去也永遠不消失。
+let flushInFlight = null;
+
+async function doFlush() {
+  const sb = supa();
+  if (!sb) return { ok: true, sent: 0 };
+
+  const q = await readQueue();
+  if (!q.length) return { ok: true, sent: 0 };
+
+  const session = await sb.getSession();
+  if (!session || !session.user) return { ok: false, code: 'signedout', sent: 0 };
+
+  // 佇列項目的身分是 id + rev，不是只有 id —— 見 syncEnqueue 裡對 rev 的說明
+  const tag = (it) => `${it.id}|${it.rev}`;
+
+  // 換過帳號的話，舊帳號的東西不該記到現在這個人頭上
+  const mine = q.filter(it => it.row && it.row.user_id === session.user.id);
+  const foreign = new Set(q.filter(it => !mine.includes(it)).map(tag));
+  if (foreign.size) {
+    console.warn(`[EchoLoop] 丟掉 ${foreign.size} 筆屬於其他帳號的待同步項目。`);
+  }
+
+  // 依表分組批送。PostgREST 的 POST 吃陣列，一張表一次往返就夠，
+  // 不必一筆一個請求 —— 查一部影片的詞義動輒上百筆。
+  const groups = new Map();
+  for (const it of mine) {
+    if (!groups.has(it.table)) groups.set(it.table, []);
+    groups.get(it.table).push(it);
+  }
+
+  const done = new Set();
+  let firstError = null;
+
+  for (const [table, items] of groups) {
+    const mode = SYNC_TABLES[table];
+    const res = await sb.sbFetch(table, {
+      method: 'POST',
+      body: items.map(it => it.row),
+      headers: {
+        'Prefer': `resolution=${mode === 'merge' ? 'merge' : 'ignore'}-duplicates,return=minimal`,
+      },
+    });
+    if (res.ok) {
+      for (const it of items) done.add(tag(it));
+      continue;
+    }
+    if (!firstError) firstError = res;
+    // 400 是這批資料本身有問題（欄位對不上、違反 check），重送幾次都一樣，
+    // 只會讓佇列永遠塞著、後面的東西也跟著送不出去。丟掉並留下紀錄。
+    // 其他錯誤（斷網、5xx、沒登入）留著下次再試。
+    if (res.status === 400 || res.status === 409 || res.status === 422) {
+      for (const it of items) done.add(tag(it));
+      console.warn(`[EchoLoop] ${table} 有 ${items.length} 筆被伺服器拒絕，已丟棄：`,
+                   res.error);
+    }
+  }
+
+  // 只從**當下**的佇列裡拿掉我們確實處理掉的那些 id，不是把上面那份快照
+  // 過濾後整包寫回去。網路往返期間使用者可能又查了幾個字，寫回快照會把
+  // 那些新項目連同它們代表的花費一起抹掉。
+  let left = [];
+  await withQueue(async () => {
+    const cur = await readQueue();
+    left = cur.filter(it => !done.has(tag(it)) && !foreign.has(tag(it)));
+    await writeQueue(left);
+  });
+
+  const sent = done.size;
+  if (firstError && left.length) {
+    return { ok: false, code: firstError.code, error: firstError.error, sent };
+  }
+  return { ok: true, sent };
+}
+
+// 已經有一次在飛時**不能**直接把它的結果回給新的呼叫者。那一次在開始時就
+// 把佇列拍成快照了，之後才排進來的東西不在裡面 —— 直接共用結果的話，那些
+// 東西要等到下一個不相干的觸發（重開瀏覽器、手動同步）才會被送出去，
+// 而呼叫端還會收到「成功」。
+//
+// 所以改成安排一次後續，而且最多只安排一次：十個並發的呼叫者不該變成十輪往返。
+let flushPending = null;
+
+function syncFlush() {
+  if (!flushInFlight) {
+    flushInFlight = doFlush()
+      .catch(e => ({ ok: false, code: 'internal', error: String(e && e.message || e), sent: 0 }))
+      .finally(() => { flushInFlight = null; });
+    return flushInFlight;
+  }
+  if (!flushPending) {
+    flushPending = flushInFlight
+      .catch(() => {})
+      .then(() => { flushPending = null; return syncFlush(); });
+  }
+  return flushPending;
+}
+
+// 排完就試著送。不等它 —— 呼叫端要的是「本地已經寫好了」，
+// 上傳成不成功是背景的事，讓查詢流程停下來等網路是本末倒置。
+function syncEnqueueAndFlush(items) {
+  return syncEnqueue(items).then(r => {
+    if (r.queued) syncFlush();
+    return r;
+  });
+}
+
+// SW 冷啟動時補送上次沒送完的。這是「關掉分頁就沒上傳」的主要補救點：
+// 佇列存在 storage 裡，所以重開瀏覽器之後那些東西還在。
+chrome.runtime.onStartup?.addListener(() => { syncFlush(); });
+chrome.runtime.onInstalled?.addListener(() => { syncFlush(); });
+
+// ---------- 提問紀錄的讀取 ----------
+//
+// 只開放這兩個具名操作，不開放任意查詢（見本節開頭的說明）。
+
+async function askHistory(videoId, limit) {
+  const sb = supa();
+  if (!sb) return { ok: false, code: 'noconfig' };
+  const n = Math.min(Math.max(parseInt(limit, 10) || 30, 1), 100);
+  let path = 'ask_sessions?select=id,video_id,lang,video_title,ctx_text,ctx_start,'
+           + 'ctx_end,model,created_at&order=created_at.desc&limit=' + n;
+  if (videoId) path += `&video_id=eq.${encodeURIComponent(String(videoId))}`;
+  return await sb.sbFetch(path);
+}
+
+async function askMessages(sessionId) {
+  const sb = supa();
+  if (!sb) return { ok: false, code: 'noconfig' };
+  if (!/^[0-9a-fA-F-]{36}$/.test(String(sessionId || ''))) {
+    return { ok: false, code: 'badreq' };
+  }
+  return await sb.sbFetch(
+    'ask_messages?select=role,text,is_error,model,in_tok,out_tok,cost_usd,created_at'
+    + `&session_id=eq.${sessionId}&order=created_at.asc`);
+}
+
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (!msg || typeof msg.type !== 'string') return false;
 
@@ -664,6 +932,50 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === 'getKeyState') {
     // 只回報有沒有設定，永遠不回傳 key 本身
     getKey().then(k => sendResponse({ ok: true, hasKey: Boolean(k) }));
+    return true;
+  }
+
+  // ---------- 雲端同步 ----------
+  //
+  // 這幾條會被 YouTube 頁面經由 bridge 呼叫到，所以一律不回傳 token、
+  // 不接受任意查詢字串。authState 只回「登入了沒」與 email，跟 getKeyState
+  // 只回布林是同一個原則。
+
+  if (msg.type === 'authState') {
+    const sb = supa();
+    if (!sb) { sendResponse({ ok: true, configured: false, signedIn: false }); return false; }
+    sb.authState().then(sendResponse)
+      .catch(e => sendResponse({ ok: false, code: 'internal', error: String(e && e.message || e) }));
+    return true;
+  }
+
+  if (msg.type === 'syncPush') {
+    if (!Array.isArray(msg.items) || !msg.items.length) {
+      sendResponse({ ok: false, code: 'badreq' });
+      return false;
+    }
+    // 排進佇列就算成功。上傳是背景的事 —— 讓查詢或提問停下來等網路是本末倒置，
+    // 而且沒登入時本來就不排隊，那也不該讓呼叫端看起來像失敗。
+    syncEnqueueAndFlush(msg.items)
+      .then(r => sendResponse(r))
+      .catch(e => sendResponse({ ok: false, code: 'internal', error: String(e && e.message || e) }));
+    return true;
+  }
+
+  if (msg.type === 'syncFlush') {
+    syncFlush().then(sendResponse);
+    return true;
+  }
+
+  if (msg.type === 'askHistory') {
+    askHistory(msg.videoId, msg.limit).then(sendResponse)
+      .catch(e => sendResponse({ ok: false, code: 'internal', error: String(e && e.message || e) }));
+    return true;
+  }
+
+  if (msg.type === 'askMessages') {
+    askMessages(msg.sessionId).then(sendResponse)
+      .catch(e => sendResponse({ ok: false, code: 'internal', error: String(e && e.message || e) }));
     return true;
   }
 
