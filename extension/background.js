@@ -756,6 +756,25 @@ async function syncEnqueue(items) {
   return { ok: true, queued: valid.length };
 }
 
+// PostgREST 的批次寫入要求陣列裡**每個物件的 key 完全一致**，不一致整批回 400
+// （PGRST102 "All object keys must match"）。這件事很容易踩到而且症狀會騙人：
+// 一問一答就是欄位數不同的兩列（回答多帶 model 與 token、花費），送出去整批被拒，
+// 而被拒之後佇列會把它當「資料本身有問題」丟掉 —— 使用者看到的是
+// 「這場對話沒有留下訊息」，看起來像沒存到，其實是存了又被丟掉。
+//
+// 所以送出前先把一批裡所有出現過的欄位取聯集，缺的補 null。補 null 而不是省略，
+// 是因為 PostgREST 是照第一列的 key 決定要寫哪些欄位的。
+function alignRows(rows) {
+  if (rows.length < 2) return rows;
+  const keys = new Set();
+  for (const r of rows) for (const k of Object.keys(r)) keys.add(k);
+  return rows.map(r => {
+    const out = {};
+    for (const k of keys) out[k] = (k in r) ? r[k] : null;
+    return out;
+  });
+}
+
 // 同一時間只允許一個沖佇列的動作。兩個並行會把同一批東西送兩次，
 // 而且回寫佇列時互相覆蓋，結果是有些項目永遠送不出去也永遠不消失。
 let flushInFlight = null;
@@ -795,7 +814,7 @@ async function doFlush() {
     const mode = SYNC_TABLES[table];
     const res = await sb.sbFetch(table, {
       method: 'POST',
-      body: items.map(it => it.row),
+      body: alignRows(items.map(it => it.row)),
       headers: {
         'Prefer': `resolution=${mode === 'merge' ? 'merge' : 'ignore'}-duplicates,return=minimal`,
       },
@@ -812,6 +831,22 @@ async function doFlush() {
       for (const it of items) done.add(tag(it));
       console.warn(`[EchoLoop] ${table} 有 ${items.length} 筆被伺服器拒絕，已丟棄：`,
                    res.error);
+      // 留一份在 storage 給設定頁顯示。只寫 console 的話沒人會看到 ——
+      // 而「被丟棄」的症狀（紀錄少了幾筆）看起來像根本沒存到，
+      // 那是最難查的一種：使用者以為功能壞了，log 裡卻只有一行早就捲掉的警告。
+      try {
+        await chrome.storage.local.set({
+          lastSyncError: {
+            at: new Date().toISOString(),
+            table,
+            count: items.length,
+            status: res.status,
+            error: String(res.error || '').slice(0, 300),
+            // 欄位名有助於一眼看出是不是欄位對不上（PGRST102 那一類）
+            columns: Object.keys(items[0].row || {}).join(', '),
+          },
+        });
+      } catch (e) { /* 記不下來也不能讓同步停擺 */ }
     }
   }
 
