@@ -24,6 +24,9 @@
     loopA: null,          // A-B 循環的 A 點（秒）
     loopB: null,          // A-B 循環的 B 點（秒）
     sentenceLoop: null,   // 單句循環 {start, end, index}
+    segLoops: [],         // 這部影片存下來的選段循環 [{id, start, end, text}]
+    activeSegId: null,    // 正在循環的選段 id
+    pick: null,           // 選段進行中：null | {from: null | {ci, pos, word}}
     cues: [],             // [{start, end, text}]
     tracks: [],           // caption tracks（來自 player response）
     trackIndex: -1,
@@ -316,6 +319,8 @@
 
   function activeLoop() {
     if (state.sentenceLoop) return state.sentenceLoop;
+    const seg = activeSeg();
+    if (seg) return seg;
     if (state.loopA != null && state.loopB != null && state.loopB > state.loopA) {
       return { start: state.loopA, end: state.loopB };
     }
@@ -347,6 +352,7 @@
     const video = getVideo();
     if (!video) return;
     state.sentenceLoop = null;
+    state.activeSegId = null;
     state.loopA = video.currentTime;
     if (state.loopB != null && state.loopB <= state.loopA) state.loopB = null;
     afterLoopChange(`A 點 ${fmtTime(state.loopA)}`);
@@ -356,6 +362,7 @@
     const video = getVideo();
     if (!video) return;
     state.sentenceLoop = null;
+    state.activeSegId = null;
     state.loopB = video.currentTime;
     if (state.loopA == null || state.loopA >= state.loopB) {
       state.loopA = 0;
@@ -365,10 +372,13 @@
     afterLoopChange(`循環 ${fmtTime(state.loopA)} – ${fmtTime(state.loopB)}`);
   }
 
+  // 只停掉正在跑的循環，不動已存的選段清單 —— 那是使用者攢下來的東西，
+  // 按「清除」是要影片別再跳回去，不是要把片段全丟掉
   function clearLoop(silent) {
     state.loopA = null;
     state.loopB = null;
     state.sentenceLoop = null;
+    state.activeSegId = null;
     afterLoopChange(silent ? null : '清除循環');
   }
 
@@ -381,6 +391,7 @@
     } else {
       state.loopA = null;
       state.loopB = null;
+      state.activeSegId = null;
       state.sentenceLoop = { start: cue.start, end: cue.end, index };
       const video = getVideo();
       if (video) {
@@ -397,7 +408,148 @@
     updateMarkers();
     updatePanel();
     renderCueLoopState();
+    renderSegList();
     if (msg) toast(msg);
+  }
+
+  // ---------- 選段循環：在字幕上點兩個單字圈出一段 ----------
+  //
+  // A/B 循環要靠聽力抓時間點，抓到的邊界幾乎都會切在字中間；精聽時真正想圈的
+  // 其實是「這幾個字」。字幕已經有每一句的起訖時間，句子內用字元位置線性內插
+  // （與 splitCueAtSentences 同一套假設：同一句內語速固定，誤差零點幾秒）就能
+  // 把單字換算成時間，邊界因此落在使用者眼睛看到的位置上。
+  //
+  // 存起來的片段綁 videoId 而不是字幕軌 —— 它記的是時間，換軌照樣有效。
+
+  const SEG_KEY = 'echoloop-loops';
+  const SEG_MAX_VIDEOS = 40;
+  const SEG_PAD = 0.15;   // 兩端各留一點餘裕，免得循環吃掉頭尾的音
+
+  let segSeq = 0;
+
+  function readAllSegs() {
+    try { return JSON.parse(localStorage.getItem(SEG_KEY) || '{}'); }
+    catch (e) { return {}; }
+  }
+
+  function loadSegLoops() {
+    const vid = getVideoId();
+    const rec = vid ? readAllSegs()[vid] : null;
+    state.segLoops = Array.isArray(rec?.loops) ? rec.loops : [];
+    state.activeSegId = null;
+  }
+
+  function saveSegLoops() {
+    const vid = getVideoId();
+    if (!vid) return;
+    try {
+      const all = readAllSegs();
+      if (state.segLoops.length) all[vid] = { ts: Date.now(), loops: state.segLoops };
+      else delete all[vid];
+      // 只留最近看過的幾部，免得這筆記錄無限長大
+      const keys = Object.keys(all).sort((a, b) => (all[b].ts || 0) - (all[a].ts || 0));
+      const trimmed = {};
+      for (const k of keys.slice(0, SEG_MAX_VIDEOS)) trimmed[k] = all[k];
+      localStorage.setItem(SEG_KEY, JSON.stringify(trimmed));
+    } catch (e) { /* ignore */ }
+  }
+
+  function activeSeg() {
+    return state.segLoops.find(s => s.id === state.activeSegId) || null;
+  }
+
+  // pos 是字元位置（0 = 句首，cue.text.length = 句尾）
+  function wordTime(ci, pos, pad) {
+    const cue = state.cues[ci];
+    if (!cue) return null;
+    const len = cue.text.length || 1;
+    return cue.start + (cue.end - cue.start) * (clamp(pos, 0, len) / len) + pad;
+  }
+
+  function startPick() {
+    if (state.pick) { cancelPick('取消選段'); return; }
+    state.pick = { from: null };
+    if (!state.sidebarOpen) toggleSidebar(true);
+    cancelHover();
+    hideGloss();
+    updatePickUI();
+    toast(state.cues.length ? '選段：點起點的單字' : '選段：字幕載入後點起點的單字');
+  }
+
+  function cancelPick(msg) {
+    state.pick = null;
+    updatePickUI();
+    if (msg) toast(msg);
+  }
+
+  function pickWord(ci, pos, word) {
+    if (!state.pick) return;
+    if (!state.pick.from) {
+      state.pick.from = { ci, pos, word };
+      updatePickUI();
+      return;
+    }
+    // 倒著點（先點後面的字）也要成立 —— 使用者不該為了順序重來一次
+    let a = state.pick.from;
+    let b = { ci, pos, word };
+    if (b.ci < a.ci || (b.ci === a.ci && b.pos < a.pos)) { const t = a; a = b; b = t; }
+
+    const start = wordTime(a.ci, a.pos, -SEG_PAD);
+    const end = wordTime(b.ci, b.pos + b.word.length, SEG_PAD);
+    if (start == null || end == null || !(end > start)) {
+      cancelPick('選段失敗：這兩個字算不出片段');
+      return;
+    }
+
+    const seg = { id: `s${Date.now().toString(36)}${segSeq++}`, start, end, text: rangeText(a, b) };
+    state.segLoops.push(seg);
+    state.segLoops.sort((x, y) => x.start - y.start);
+    saveSegLoops();
+    state.pick = null;
+    updatePickUI();
+    activateSeg(seg.id);
+    toast(`已存選段 ${fmtTime(start)}–${fmtTime(end)}`);
+  }
+
+  function rangeText(a, b) {
+    const parts = [];
+    for (let i = a.ci; i <= b.ci; i++) {
+      const t = state.cues[i]?.text || '';
+      const from = i === a.ci ? a.pos : 0;
+      const to = i === b.ci ? b.pos + b.word.length : t.length;
+      parts.push(t.slice(from, to));
+    }
+    return parts.join(' ').replace(/\s+/g, ' ').trim();
+  }
+
+  function activateSeg(id) {
+    state.loopA = null;
+    state.loopB = null;
+    state.sentenceLoop = null;
+    state.activeSegId = id;
+    const seg = activeSeg();
+    const video = getVideo();
+    if (seg && video) {
+      video.currentTime = seg.start;
+      video.play();
+    }
+    afterLoopChange(null);
+  }
+
+  function toggleSeg(id) {
+    if (state.activeSegId === id) {
+      state.activeSegId = null;
+      afterLoopChange('停止選段循環');
+    } else {
+      activateSeg(id);
+    }
+  }
+
+  function deleteSeg(id) {
+    state.segLoops = state.segLoops.filter(s => s.id !== id);
+    if (state.activeSegId === id) state.activeSegId = null;
+    saveSegLoops();
+    afterLoopChange(null);
   }
 
   // ---------- 進度條上的 A/B 標記 ----------
@@ -413,9 +565,12 @@
   function updateMarkers() {
     const bar = getProgressBar();
     const video = getVideo();
+    // 選段循環借用同一對標記：進度條上該標的永遠是「現在會跳回哪、跳到哪」
+    const seg = activeSeg();
+    const times = seg ? { a: seg.start, b: seg.end } : { a: state.loopA, b: state.loopB };
     for (const key of ['a', 'b']) {
       let marker = document.getElementById(`el-marker-${key}`);
-      const time = key === 'a' ? state.loopA : state.loopB;
+      const time = times[key];
       if (!bar || !video || !Number.isFinite(video.duration) || time == null) {
         if (marker) marker.remove();
         continue;
@@ -2066,6 +2221,7 @@
       const skip = STOPWORDS.has(key);
       const span = el('span', skip ? 'el-w el-w-skip' : 'el-w', word);
       span.dataset.w = key;
+      span.dataset.p = String(m.index);   // 句中的字元位置，選段時換算成時間
       frag.appendChild(span);
       last = m.index + word.length;
     }
@@ -2089,12 +2245,14 @@
   }
 
   function onCueListMouseOver(e) {
-    if (!state.glossEnabled) return;
     const row = e.target.closest && e.target.closest('.el-cue');
     if (!row) return;
+    // 選段模式也要切詞：沒有 span 就沒有單字可點，即使詞義是關的
+    if (!state.glossEnabled && !state.pick) return;
 
     if (!row.dataset.tokenized) {
       tokenizeRow(row);
+      if (!state.glossEnabled) return;
       // 切詞會換掉游標底下的節點，瀏覽器不會自動補一次 mouseover。
       // 直接用座標找出游標現在壓在哪個 span，避免使用者不動滑鼠就沒反應。
       const under = document.elementFromPoint(lastMouse.x, lastMouse.y);
@@ -2102,11 +2260,64 @@
       return;
     }
 
+    if (!state.glossEnabled) return;
     const span = e.target.closest('.el-w');
     if (span && !span.classList.contains('el-w-skip')) armHover(span);
   }
 
+  // 選段模式下的點擊：吃掉整列的點擊（否則會順便跳播），把座標換算成單字。
+  // 註冊在 capture 階段，才搶得到 ↻ / 譯 這些按鈕自己的 handler。
+  function onCueListClickCapture(e) {
+    if (!state.pick) return;
+    const row = e.target.closest && e.target.closest('.el-cue');
+    if (!row) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    // 手機沒有 mouseover，這一列可能還沒切詞；切完之後原本壓著的節點已被換掉，
+    // 改用座標重新找一次
+    const fresh = !row.dataset.tokenized;
+    if (fresh) tokenizeRow(row);
+    let span = fresh ? null : e.target.closest('.el-w');
+    if (!span) {
+      const under = document.elementFromPoint(e.clientX, e.clientY);
+      span = under && under.closest ? under.closest('.el-w') : null;
+    }
+    if (!span) return;
+    pickWord(Number(row.dataset.index), Number(span.dataset.p), span.textContent);
+  }
+
+  function updatePickUI() {
+    const picking = Boolean(state.pick);
+    const sidebar = document.getElementById('el-sidebar');
+    if (sidebar) sidebar.classList.toggle('el-picking', picking);
+    const btn = document.getElementById('el-pick-btn');
+    if (btn) btn.classList.toggle('el-btn-on', picking);
+
+    document.querySelectorAll('.el-w-from').forEach(n => n.classList.remove('el-w-from'));
+    const from = state.pick && state.pick.from;
+    if (from) {
+      const mark = document.querySelector(
+        `#el-cue-list .el-cue[data-index="${from.ci}"] .el-w[data-p="${from.pos}"]`);
+      if (mark) mark.classList.add('el-w-from');
+    }
+
+    const hint = document.getElementById('el-pick-hint');
+    if (!hint) return;
+    hint.replaceChildren();
+    if (!picking) { hint.style.display = 'none'; return; }
+    hint.style.display = '';
+    hint.append(el('span', 'el-hint-text', from
+      ? `起點「${from.word}」—— 再點結束的單字（可跨句）`
+      : '點字幕上的第一個單字當起點'));
+    const cancel = el('button', 'el-btn el-btn-sm el-btn-quiet', '取消');
+    cancel.addEventListener('click', () => cancelPick('取消選段'));
+    hint.append(cancel);
+  }
+
   function armHover(span) {
+    // 選段時詞義視窗會壓在字幕上，蓋住下一個要點的字
+    if (state.pick) return;
     if (span === hoverSpan) return;
     cancelHover();
     hoverSpan = span;
@@ -2266,6 +2477,16 @@
     transHint.id = 'el-trans-hint';
     transHint.style.display = 'none';
 
+    // 選段模式的指示列（點第一個字 → 點第二個字），只在選段中出現
+    const pickHint = el('div', 'el-pick-hint');
+    pickHint.id = 'el-pick-hint';
+    pickHint.style.display = 'none';
+
+    // 已存的選段：擺在字幕上方，跟挑字的地方在同一個視窗裡
+    const segList = el('div', 'el-seg-list');
+    segList.id = 'el-seg-list';
+    segList.style.display = 'none';
+
     const list = el('div', 'el-cue-list');
     list.id = 'el-cue-list';
     // 事件委派：不要每個字都綁 listener，一部影片可能有上萬個 span
@@ -2273,8 +2494,9 @@
     list.addEventListener('mouseover', onCueListMouseOver);
     list.addEventListener('mouseout', onCueListMouseOut);
     list.addEventListener('mouseleave', () => { cancelHover(); hideGloss(); });
+    list.addEventListener('click', onCueListClickCapture, true);
 
-    sidebar.append(header, tools, transHint, list);
+    sidebar.append(header, tools, transHint, pickHint, segList, list);
     if (!IS_MOBILE_YT) {
       // 貼齊右側時用左緣的把手調寬度（浮動時改用右下角那顆角，可同時改寬高）
       const grip = el('div', 'el-sidebar-grip');
@@ -2302,6 +2524,8 @@
     sidebar.style.display = state.sidebarOpen ? '' : 'none';
     refreshTrackSelect();
     updateTransAllBtn();
+    renderSegList();
+    updatePickUI();
     layoutMobileSheet();
   }
 
@@ -2440,6 +2664,7 @@
     });
     listNode.appendChild(frag);
     renderCueLoopState();
+    updatePickUI();
     markTranslatedRows();
     updateTransAllBtn();
   }
@@ -2451,6 +2676,34 @@
     if (state.sentenceLoop) {
       const row = listNode.querySelector(`.el-cue[data-index="${state.sentenceLoop.index}"]`);
       if (row) row.classList.add('el-cue-looping');
+    }
+  }
+
+  function renderSegList() {
+    const node = document.getElementById('el-seg-list');
+    if (!node) return;
+    node.replaceChildren();
+    if (!state.segLoops.length) { node.style.display = 'none'; return; }
+    node.style.display = '';
+    for (const seg of state.segLoops) {
+      const on = seg.id === state.activeSegId;
+      const row = el('div', on ? 'el-seg el-seg-on' : 'el-seg');
+      const play = el('button', 'el-btn el-btn-sm el-seg-play', on ? '■' : '↻');
+      play.title = on ? '停止循環' : '循環這一段';
+      play.addEventListener('click', () => toggleSeg(seg.id));
+      const time = el('span', 'el-seg-time', `${fmtTime(seg.start)}–${fmtTime(seg.end)}`);
+      const text = el('span', 'el-seg-text', seg.text || '（無文字）');
+      text.title = seg.text || '';
+      const del = el('button', 'el-btn el-btn-sm el-btn-quiet', '✕');
+      del.title = '刪除這一組';
+      del.addEventListener('click', () => deleteSeg(seg.id));
+      // 整列都可以點來開關循環，只有刪除鈕例外
+      row.addEventListener('click', (e) => {
+        if (e.target.closest('button')) return;
+        toggleSeg(seg.id);
+      });
+      row.append(play, time, text, del);
+      node.appendChild(row);
     }
   }
 
@@ -2534,6 +2787,10 @@
 
     // 循環列
     const loopRow = el('div', 'el-row');
+    const btnPick = el('button', 'el-btn', '選段');
+    btnPick.id = 'el-pick-btn';
+    btnPick.title = '在字幕上點兩個單字圈出一段並存起來（快捷鍵 G）';
+    btnPick.addEventListener('click', startPick);
     const btnA = el('button', 'el-btn', 'A');
     btnA.title = '設 A 點（快捷鍵 A）';
     btnA.addEventListener('click', setLoopA);
@@ -2545,7 +2802,7 @@
     btnClear.addEventListener('click', () => clearLoop());
     const loopStatus = el('span', 'el-loop-status');
     loopStatus.id = 'el-loop-status';
-    loopRow.append(el('span', 'el-label', '循環'), btnA, btnB, btnClear, loopStatus);
+    loopRow.append(el('span', 'el-label', '循環'), btnPick, btnA, btnB, btnClear, loopStatus);
 
     // 字幕列
     const subRow = el('div', 'el-row');
@@ -2903,8 +3160,11 @@
     if (secInput && document.activeElement !== secInput) secInput.value = fmtSeekSec(state.seekSec);
     const loopStatus = document.getElementById('el-loop-status');
     if (loopStatus) {
+      const seg = activeSeg();
       if (state.sentenceLoop) {
         loopStatus.textContent = '單句中';
+      } else if (seg) {
+        loopStatus.textContent = `${fmtTime(seg.start)}–${fmtTime(seg.end)}`;
       } else if (state.loopA != null && state.loopB != null) {
         loopStatus.textContent = `${fmtTime(state.loopA)}–${fmtTime(state.loopB)}`;
       } else if (state.loopA != null) {
@@ -3007,6 +3267,7 @@
       case 'a': setLoopA(); break;
       case 'b': setLoopB(); break;
       case 'e': clearLoop(); break;
+      case 'g': startPick(); break;
       case 'u': toggleSidebar(); break;
       default: handled = false;
     }
@@ -3046,6 +3307,7 @@
       return video;
     }, (video) => {
       wireVideo(video);
+      loadSegLoops();     // buildSidebar 會把清單畫出來，順序不能顛倒
       buildPanel();
       buildSidebar();
       loadTracks();
@@ -3056,6 +3318,9 @@
   }
 
   function teardownPageState() {
+    state.pick = null;
+    // 只清記憶體裡的；localStorage 那份是這部影片的資產，回來還要用
+    state.segLoops = [];
     clearLoop(true);
     state.cues = [];
     state.tracks = [];

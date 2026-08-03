@@ -118,6 +118,14 @@
   background: #484848;
 }
 
+/* 進行中的模式鈕（目前只有「選段」）：點下去到選完之間都亮著 */
+.el-btn-on,
+.el-btn-on:hover {
+  background: #3ea6ff;
+  border-color: #3ea6ff;
+  color: #111;
+}
+
 .el-wide {
   flex: 1;
 }
@@ -334,6 +342,76 @@
   flex: 1 1 100%;
 }
 
+/* 選段指示列：藍色（進行中的操作，不是警告） */
+.el-pick-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  background: rgba(62, 166, 255, 0.12);
+  border-bottom: 1px solid rgba(62, 166, 255, 0.3);
+  font-size: 11px;
+  line-height: 1.6;
+  color: #cfe8ff;
+}
+
+.el-pick-hint .el-hint-text {
+  flex: 1;
+  min-width: 0;
+}
+
+/* ---------- 已存的選段循環 ---------- */
+
+.el-seg-list {
+  max-height: 30%;
+  overflow-y: auto;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.el-seg {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.el-seg:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.el-seg-on {
+  background: rgba(62, 166, 255, 0.22);
+}
+
+.el-seg-on .el-seg-play {
+  background: #3ea6ff;
+  border-color: #3ea6ff;
+  color: #111;
+}
+
+.el-seg-play {
+  flex-shrink: 0;
+}
+
+.el-seg-time {
+  flex-shrink: 0;
+  color: #3ea6ff;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 片段內容只給一行：這裡是「認出是哪一段」，不是拿來閱讀的 */
+.el-seg-text {
+  flex: 1;
+  min-width: 0;
+  color: #ccc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .el-cue-list {
   flex: 1;
   overflow-y: auto;
@@ -456,6 +534,32 @@
 
 .el-w-skip:hover {
   background: none;
+}
+
+/* 選段模式：這時候每一個字都是可點的目標，停用詞也不例外 —— 想圈的片段
+   常常正好從 the / of 開始。整欄改成十字游標，讓「現在是在挑字」看得出來。 */
+.el-sidebar.el-picking .el-cue {
+  cursor: crosshair;
+}
+
+.el-sidebar.el-picking .el-w,
+.el-sidebar.el-picking .el-w-skip {
+  border-bottom: 1px dotted rgba(62, 166, 255, 0.45);
+  cursor: crosshair;
+}
+
+.el-sidebar.el-picking .el-w:hover,
+.el-sidebar.el-picking .el-w-skip:hover {
+  background: rgba(62, 166, 255, 0.35);
+  border-bottom-color: #3ea6ff;
+}
+
+/* 已選好的起點 */
+.el-sidebar.el-picking .el-w.el-w-from,
+.el-sidebar.el-picking .el-w.el-w-from:hover {
+  background: #3ea6ff;
+  color: #111;
+  border-bottom-color: #3ea6ff;
 }
 
 /* ---------- 詞義彈出面板 ---------- */
