@@ -362,6 +362,20 @@ LRU 佇列移除，否則佇列裡會留一個指向空白的名字，白佔 60 
 2. 「載入未封裝項目」→ 選 `echoloop/extension/` 資料夾
 3. 打開任一 YouTube 影片頁，右下角會出現 EchoLoop 面板
 
+改完程式碼按「重新載入」後**不必重新整理 YouTube 分頁**：service worker 會把
+`bridge.js` 重新注入已開的分頁（見下方「詞義查詢的橋接」），詞義與翻譯自己會接回來。
+面板本身是 `content.js`（MAIN world）畫的，那份沒被重載殺掉，但**它也不會更新** ——
+要看到 UI 或字幕邏輯的改動，還是得重新整理分頁。
+
+若查詢仍顯示「此環境不支援查詢」，括號裡的 code 就是原因：
+
+| code | 意思 | 處理 |
+|---|---|---|
+| `notransport` | 沒人接 —— `bridge.js` 根本沒載入 | 確認網址是 `www.youtube.com`（`m.` 與少了 `www` 的都不在 `matches` 裡）；iOS userscript 屬正常，那邊只用本地詞表 |
+| `bridge` | bridge 在，但 `chrome.runtime` 已失效 | 自動重新注入沒成功，重新整理分頁 |
+| `storage` | service worker 活著，是它那側出錯 | 看 `chrome://extensions` 卡片上的 Errors |
+| `reconnect` | 橋接剛重新接上、請求被中止 | 再試一次即可 |
+
 ### 鍵盤快捷鍵（輸入框聚焦時不觸發）
 
 | 鍵 | 功能 |
@@ -432,6 +446,16 @@ LRU 佇列移除，否則佇列裡會留一個指向空白的名字，白佔 60 
   1. 先試直接 fetch `baseUrl&fmt=json3`（老路線，部分情況仍可用）
   2. 失敗則 hook 頁面的 `fetch`/`XHR` 攔截 `/api/timedtext` 回應，並用 `player.loadModule('captions')` + `setOption('captions','track',…)` 強迫播放器自己去抓（它的請求帶合法 token）；使用者手動開 CC 時也會順手攔截快取
 - 工具列圖示：background service worker 監聽 `action.onClicked`，用 `chrome.scripting.executeScript`（MAIN world）呼叫頁面的面板開關；需要 `scripting` + `activeTab` 權限
+- **詞義查詢的橋接**：`content.js` 在 MAIN world 拿不到 `chrome.*`，所以查詢一律走
+  `content.js` →（`postMessage`）→ `bridge.js`（ISOLATED world）→ service worker。
+  API key 只存在 service worker 那一側，YouTube 頁面自己的 JS 讀不到。
+  重載擴充功能會讓分頁裡的 `bridge.js` 變成孤兒（`chrome.runtime` 失效），以前只能
+  重新整理分頁；現在 `onInstalled` / `onStartup` 會對所有 YouTube 分頁重新注入
+  `bridge.js`，新的一份上線後廣播 ready，`content.js` 收到就把探測結論作廢重測。
+  同一頁上兩份 bridge 並存時，靠 `window.__echoloopBridgeGen` 世代編號讓孤兒閉嘴，
+  免得它搶著回一個失敗把新的蓋掉。這條路徑由 `node tools/test_bridge.js` 守著。
+  自動重新注入需要 `*://www.youtube.com/*` 的 host permission（`activeTab` 只在
+  使用者點圖示那一下才有效，沒有點擊手勢就注入不了）
 - SPA 導航：監聽 `yt-navigate-finish` 重新初始化，切影片後字幕軌會重抓
 - 設定（速度、跳轉秒數、側欄開關、面板位置/顯示/收合、圓鈕位置、字幕欄寬度與浮動視窗位置尺寸）存 youtube.com 的 `localStorage`，跨影片保留
 - 限制：速度由 EchoLoop 接管後，YouTube 原生速度選單會被覆寫；全螢幕時面板/側欄不可見（MVP 先不處理）；Shorts 頁不啟用
