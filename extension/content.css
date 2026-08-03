@@ -1165,3 +1165,56 @@
 #el-ask.el-mobile .el-ask-input {
   font-size: 16px;   /* 小於 16px 時 iOS Safari 會自動放大整頁 */
 }
+
+/* ---------- 提問歷史 ---------- */
+/*
+ * 提問紀錄以前完全不存在（純記憶體，換影片就沒了）。這一區是把它讀回來的畫面，
+ * 共用 .el-ask-list 那個捲動區 —— 對話與歷史不會同時出現，沒必要各佔一塊。
+ */
+
+.el-ask-hist-scope {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.el-ask-hist-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.el-ask-hist-item:hover {
+  background: #333;
+}
+
+.el-ask-hist-when {
+  color: #888;
+  flex: none;
+  font-variant-numeric: tabular-nums;   /* 等寬數字，時間才會對齊成一欄 */
+}
+
+/* 框選的內容常常很長，截斷成一行 —— 這一列是用來「認出是哪一次」的，
+   不是用來讀內容的，點進去才是。 */
+.el-ask-hist-text {
+  flex: 1;
+  min-width: 0;
+  color: #cfe8ff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.el-ask-hist-vid {
+  flex: none;
+  max-width: 35%;
+  color: #777;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

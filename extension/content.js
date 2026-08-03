@@ -1124,6 +1124,39 @@
     });
   }
 
+  // ---------- 雲端紀錄 ----------
+  //
+  // 逾時比查詢短很多：排進佇列只是一次 storage 寫入，慢到 8 秒代表 service
+  // worker 出事了，而這條路徑失敗完全不影響使用者正在做的事，沒必要等下去。
+  const CLOUD_TIMEOUT_MS = 8000;
+
+  // 推上去是「順便」做的事：不等結果、不重試、不彈任何錯誤訊息。查詞與提問的
+  // 流程一格都不該因為上傳而變慢，而重試是 background.js 那條佇列的職責 ——
+  // 它會把東西留在 chrome.storage 裡，斷網或關掉分頁都還在。
+  //
+  // 沒接雲端、沒登入、或根本沒有橋（iOS 的 userscript）時，這一層就是靜靜地
+  // 什麼都不做。所有呼叫點都不檢查回傳值，也不該檢查。
+  function cloudPush(items) {
+    if (!items || !items.length) return;
+    if (glossState.hasBridge !== true) return;
+    try {
+      callBridge({ type: 'syncPush', items }, CLOUD_TIMEOUT_MS);
+    } catch (e) { /* 上傳失敗不該影響任何看得見的東西 */ }
+  }
+
+  // 用戶端產生的主鍵。伺服器那邊所有只增不改的表都以它去重，所以「同一筆東西
+  // 重送」永遠只會留下一列 —— 對 usage_events 來說那是「花費不會被算成兩倍」。
+  function newId() {
+    try {
+      if (self.crypto && self.crypto.randomUUID) return self.crypto.randomUUID();
+    } catch (e) { /* 往下走 */ }
+    // 舊環境的退路。這個值只當主鍵用，不需要密碼學等級的亂數。
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+      const r = Math.random() * 16 | 0;
+      return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
+    });
+  }
+
   // 不依賴 bridge 的 ready 廣播（兩支 content script 的載入順序沒有保證），
   // 改用一次短逾時的請求來探測。iOS 的 userscript 沒有 bridge，這裡會失敗，
   // 於是 LLM 路徑關閉、只留本地詞表。
@@ -1687,7 +1720,7 @@
       if (live) showTrans(row, '（翻譯失敗）', true);
       return;
     }
-    recordUsage(res.usage);
+    recordUsage(res.usage, null, { feature: 'trans' });
     // 送出去、也真的付了錢就算一次，不管譯文有沒有用 —— 這個計數器代表的是花費
     if (videoCacheKey() === vkey) writeSingles({ n: readSingles().n + 1 });
     const t = ((res.items || [])[0]?.t || '').trim();
@@ -1829,7 +1862,7 @@
       chunk.forEach(t => transState.pending.delete(t.h));
       if (!alive()) return null;
       if (!res || !res.ok) { handleGlossError(res); return null; }
-      recordUsage(res.usage);
+      recordUsage(res.usage, null, { feature: 'trans' });
 
       const sents = {};
       let bogus = 0;
@@ -2122,7 +2155,7 @@
         if (!amb) put.push({ word: w, g });
       }
       cachePutMany(put);
-      recordUsage(res.usage);
+      recordUsage(res.usage, null, { feature: 'gloss' });
       done += chunk.length;
     }
 
@@ -2238,9 +2271,15 @@
     return Object.assign(blankUsage(today), u, total);
   }
 
-  function recordUsage(usage, model) {
+  // meta.feature 是 'gloss' | 'trans' | 'ask'。本地這組計數器把三條路徑揉在一起，
+  // 那對「今天還能不能再查」夠用，但推不出「哪部影片花最多」「提問到底佔多少」——
+  // 而那正是有了 dashboard 之後想看的東西。所以雲端改成一次呼叫一列。
+  //
+  // 回傳這一筆的 client_id：提問那條路要拿它把花費掛到某一則回答上。
+  function recordUsage(usage, model, meta) {
     const u = readUsage();
-    const cost = modelCostUsd(model || GLOSS_MODEL, usage);
+    const m = model || GLOSS_MODEL;
+    const cost = modelCostUsd(m, usage);
     u.calls += 1;
     u.totalCalls += 1;
     u.todayUsd += cost;
@@ -2251,6 +2290,25 @@
     }
     try { localStorage.setItem(USAGE_KEY, JSON.stringify(u)); } catch (e) { /* ignore */ }
     updateUsageLabel();
+
+    const clientId = newId();
+    cloudPush([{
+      id: `usage:${clientId}`,
+      table: 'usage_events',
+      row: {
+        client_id: clientId,
+        feature: (meta && meta.feature) || 'gloss',
+        model: m,
+        in_tok: (usage && usage.input_tokens) || 0,
+        out_tok: (usage && usage.output_tokens) || 0,
+        // 金額在寫入當下就換算好，跟本地那組同一個理由：多模型之後
+        // token 數已經不足以還原花了多少錢
+        cost_usd: Number(cost.toFixed(6)),
+        video_id: getVideoId() || null,
+        created_at: new Date().toISOString(),
+      },
+    }]);
+    return clientId;
   }
 
   function checkDailyCap() {
@@ -2559,7 +2617,7 @@
       if (hoverSpan === span) renderGloss(span, span.textContent, '（查詢失敗）', 'none');
       return;
     }
-    recordUsage(res.usage);
+    recordUsage(res.usage, null, { feature: 'gloss' });
     const item = (res.items || [])[0];
     const g = (item?.g || '').trim();
     if (g) {
@@ -2978,6 +3036,14 @@
     messages: [],     // [{role:'user'|'assistant', text}]
     busy: false,
     seq: 0,           // 換影片／清除時遞增，用來丟掉回得太晚的答案
+    // 一場對話在雲端的身分。圈新的一段＝新的一場，因為背景換了。
+    sessionId: null,
+    sessionSaved: false,   // session 那一列只推一次，訊息才是每輪推
+    view: 'chat',          // 'chat' | 'history'
+    history: null,         // 歷史清單，null = 還沒載入
+    historyScope: 'video', // 'video' | 'all'
+    historyBusy: false,
+    historyErr: '',
   };
 
   const ASK_SUGGESTIONS = [
@@ -2987,11 +3053,16 @@
     ['文法', '請拆解所選內容的文法結構。'],
   ];
 
+  // 清空看得見的對話，但**不會**動到已經上傳的紀錄 —— 每一輪問答在當下就推上去了，
+  // 所以「清除」只是收拾桌面，不是刪除歷史。要回頭看就開歷史清單。
   function resetAsk() {
     askState.ctx = null;
     askState.messages = [];
     askState.busy = false;
     askState.seq++;
+    askState.sessionId = null;
+    askState.sessionSaved = false;
+    askState.view = 'chat';
     renderAsk();
   }
 
@@ -3001,6 +3072,10 @@
     askState.messages = [];
     askState.seq++;
     askState.busy = false;
+    // 換一段就是換一場對話。舊那場已經在雲端了，不必在這裡存檔。
+    askState.sessionId = null;
+    askState.sessionSaved = false;
+    askState.view = 'chat';
     toggleAsk(true);
     renderAsk();
     const input = document.getElementById('el-ask-input');
@@ -3089,7 +3164,7 @@
       renderAsk();
       return;
     }
-    recordUsage(res.usage, state.askModel);
+    recordUsage(res.usage, state.askModel, { feature: 'ask' });
     const answer = (res.text || '').trim();
     askState.messages.push({
       role: 'assistant',
@@ -3097,6 +3172,73 @@
       error: !answer,
     });
     renderAsk();
+    saveAskTurn(question, answer, res.usage);
+  }
+
+  // 把這一輪的問與答推上雲端。做在「答完之後」而不是「離開對話時」：
+  // 分頁被關、瀏覽器當掉、換影片，任何一種都不會讓剛剛那次問答消失。
+  //
+  // 每一則訊息自己帶 client_id，重送只會留一列（伺服器那邊是 on conflict
+  // do nothing），所以佇列重試永遠安全。
+  function saveAskTurn(question, answer, usage) {
+    // 沒有橋接／沒登入的判斷只放在 cloudPush 一個地方。這裡本來也擋一次，
+    // 但兩道互為備援的結果是拆掉任何一道都看不出差別 —— 那種防護反而讓人
+    // 不確定真正生效的是哪一道。
+    if (!askState.sessionId) askState.sessionId = newId();
+
+    const items = [];
+    const now = new Date();
+    const track = state.tracks[state.trackIndex];
+    const ctx = askState.ctx;
+
+    if (!askState.sessionSaved) {
+      askState.sessionSaved = true;
+      items.push({
+        id: `ask_session:${askState.sessionId}`,
+        table: 'ask_sessions',
+        row: {
+          id: askState.sessionId,
+          video_id: getVideoId() || 'unknown',
+          lang: track ? track.languageCode : null,
+          video_title: videoTitle(),
+          ctx_text: ctx ? ctx.text : null,
+          ctx_start: ctx ? ctx.start : null,
+          ctx_end: ctx ? ctx.end : null,
+          model: state.askModel,
+          created_at: now.toISOString(),
+          updated_at: now.toISOString(),
+        },
+      });
+    }
+
+    const mk = (role, text, extra) => {
+      const clientId = newId();
+      return {
+        id: `ask_msg:${clientId}`,
+        table: 'ask_messages',
+        row: Object.assign({
+          client_id: clientId,
+          session_id: askState.sessionId,
+          role,
+          text,
+          is_error: false,
+          created_at: new Date().toISOString(),
+        }, extra || {}),
+      };
+    };
+
+    items.push(mk('user', question));
+    // token 與花費掛在 assistant 那則。每一輪都整包重送，所以 in_tok 會隨著
+    // 對話變長而增加 —— 那正是「愈問愈貴」看得見的地方。
+    items.push(mk('assistant', answer || '（沒有回覆內容）', {
+      is_error: !answer,
+      model: state.askModel,
+      in_tok: (usage && usage.input_tokens) || 0,
+      out_tok: (usage && usage.output_tokens) || 0,
+      cost_usd: Number(modelCostUsd(state.askModel, usage).toFixed(6)),
+    }));
+
+    cloudPush(items);
   }
 
   function toggleAsk(open) {
@@ -3149,11 +3291,16 @@
     const cost = el('span', 'el-ask-cost');
     cost.id = 'el-ask-cost';
 
+    const histBtn = el('button', 'el-btn el-btn-sm el-ask-hist-btn', '歷史');
+    histBtn.id = 'el-ask-hist-btn';
+    histBtn.title = '看以前問過的（需要登入，見擴充功能設定頁）';
+    histBtn.addEventListener('click', () => toggleAskHistory());
+
     const closeBtn = el('button', 'el-btn el-close-btn', '✕');
     closeBtn.title = '關閉提問視窗（快捷鍵 H）';
     closeBtn.addEventListener('click', () => toggleAsk(false));
 
-    header.append(modelSelect, cost, closeBtn);
+    header.append(modelSelect, cost, histBtn, closeBtn);
 
     // 所選內容列：圈了什麼、涵蓋哪一段時間，以及重選／清空
     const ctxBar = el('div', 'el-ask-ctx');
@@ -3224,15 +3371,150 @@
     saveSettings();
   }
 
+  // ---------- 歷史 ----------
+  //
+  // 提問紀錄本來完全不存在（askState.messages 是純記憶體，換影片就沒了）。
+  // 現在每一輪答完就推上雲端，這裡是把它讀回來的地方。
+  //
+  // 預設只列「這部影片」的：回頭找通常是「剛剛那句我問過什麼」，而不是翻整個歷史。
+  // 要看全部按「全部影片」。
+
+  function toggleAskHistory() {
+    if (askState.view === 'history') {
+      askState.view = 'chat';
+      renderAsk();
+      return;
+    }
+    askState.view = 'history';
+    renderAsk();
+    loadAskHistory(true);
+  }
+
+  async function loadAskHistory(thisVideoOnly) {
+    askState.historyBusy = true;
+    askState.historyErr = '';
+    askState.historyScope = thisVideoOnly ? 'video' : 'all';
+    renderAsk();
+
+    await probeBridge();
+    const res = await callBridge({
+      type: 'askHistory',
+      videoId: thisVideoOnly ? (getVideoId() || 'unknown') : null,
+      limit: 50,
+    }, CLOUD_TIMEOUT_MS);
+
+    askState.historyBusy = false;
+    if (!res || !res.ok) {
+      askState.history = [];
+      // 沒登入是最常見的情形，而且是使用者自己能解的 —— 直接說怎麼解，
+      // 不要只丟一個錯誤碼
+      askState.historyErr = (res && res.code === 'signedout')
+        ? '還沒登入。到擴充功能的設定頁登入後，問過的東西就會留下來。'
+        : (res && res.code === 'noconfig')
+          ? '這台機器還沒接雲端（見設定頁）。'
+          : `讀取失敗${res && res.code ? '：' + res.code : ''}`;
+    } else {
+      askState.history = Array.isArray(res.data) ? res.data : [];
+    }
+    renderAsk();
+  }
+
+  async function openAskSession(row) {
+    askState.view = 'chat';
+    askState.busy = true;
+    askState.messages = [];
+    askState.seq++;
+    const seq = askState.seq;
+    // 讀回來的是舊的一場對話。接著問下去會延續它，所以 sessionId 也接過來 ——
+    // 否則同一場對話會在雲端裂成兩半。
+    askState.sessionId = row.id;
+    askState.sessionSaved = true;
+    askState.ctx = row.ctx_text
+      ? { text: row.ctx_text, start: row.ctx_start || 0, end: row.ctx_end || 0, ci: 0, cj: 0 }
+      : null;
+    renderAsk();
+
+    const res = await callBridge({ type: 'askMessages', sessionId: row.id }, CLOUD_TIMEOUT_MS);
+    if (seq !== askState.seq) return;   // 期間又點了別的
+    askState.busy = false;
+    if (!res || !res.ok) {
+      askState.messages = [{ role: 'assistant', text: '（讀不回這場對話）', error: true }];
+    } else {
+      askState.messages = (res.data || []).map(m => ({
+        role: m.role, text: m.text, error: Boolean(m.is_error),
+      }));
+    }
+    renderAsk();
+  }
+
   function renderAsk() {
     renderAskCtx();
-    renderAskList();
+    if (askState.view === 'history') renderAskHistory();
+    else renderAskList();
     renderAskChips();
     const send = document.getElementById('el-ask-send');
     if (send) {
       send.disabled = askState.busy;
       send.textContent = askState.busy ? '…' : '送出';
     }
+    const hist = document.getElementById('el-ask-hist-btn');
+    if (hist) hist.classList.toggle('el-btn-on', askState.view === 'history');
+  }
+
+  function renderAskHistory() {
+    const list = document.getElementById('el-ask-list');
+    if (!list) return;
+    list.replaceChildren();
+
+    const scope = el('div', 'el-ask-hist-scope');
+    for (const [key, label] of [['video', '這部影片'], ['all', '全部影片']]) {
+      const b = el('button', 'el-btn el-btn-sm', label);
+      if (askState.historyScope === key) b.classList.add('el-btn-on');
+      b.addEventListener('click', () => loadAskHistory(key === 'video'));
+      scope.append(b);
+    }
+    list.append(scope);
+
+    if (askState.historyBusy) {
+      list.append(el('div', 'el-ask-empty', '讀取中…'));
+      return;
+    }
+    if (askState.historyErr) {
+      list.append(el('div', 'el-ask-empty el-ask-err', askState.historyErr));
+      return;
+    }
+    const rows = askState.history || [];
+    if (!rows.length) {
+      list.append(el('div', 'el-ask-empty',
+        (askState.historyScope || 'video') === 'video'
+          ? '這部影片還沒問過什麼。'
+          : '還沒有任何紀錄。'));
+      return;
+    }
+
+    for (const row of rows) {
+      const item = el('div', 'el-ask-hist-item');
+      const when = el('span', 'el-ask-hist-when', fmtDay(row.created_at));
+      const what = el('span', 'el-ask-hist-text',
+        row.ctx_text || '（沒有框選內容）');
+      item.append(when, what);
+      if ((askState.historyScope || 'video') === 'all' && row.video_title) {
+        item.append(el('span', 'el-ask-hist-vid', row.video_title));
+      }
+      item.title = '點一下讀回這場對話';
+      item.addEventListener('click', () => openAskSession(row));
+      list.append(item);
+    }
+  }
+
+  // 只到「幾月幾日 幾點幾分」。秒數對回頭找東西沒有幫助，只是把每一列撐長。
+  function fmtDay(iso) {
+    const d = new Date(iso);
+    if (isNaN(d)) return '';
+    const p = (n) => String(n).padStart(2, '0');
+    const sameYear = d.getFullYear() === new Date().getFullYear();
+    return `${sameYear ? '' : d.getFullYear() + '/'}`
+         + `${d.getMonth() + 1}/${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())}`;
   }
 
   function renderAskCtx() {
