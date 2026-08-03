@@ -17,7 +17,11 @@ chrome.action.onClicked.addListener((tab) => {
 // anthropic-dangerous-direct-browser-access header（見 requestGloss 裡的說明）。
 
 // 清掉舊版面板按鈕可能留在 storage 裡的金鑰。留著不會被讀到，但清掉比較乾淨。
-chrome.storage?.local?.remove('anthropicApiKey').catch(() => {});
+try {
+  chrome.storage?.local?.remove('anthropicApiKey')?.catch(() => {});
+} catch (e) {
+  console.warn('[EchoLoop] 清理舊金鑰失敗（不影響功能）', e);
+}
 
 const API_URL = 'https://api.anthropic.com/v1/messages';
 const MODEL = 'claude-haiku-4-5';
