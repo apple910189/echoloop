@@ -453,7 +453,42 @@ const session = (over = {}) => Object.assign({
     check('補送後佇列清空', bg.queue().length === 0);
   }
 
-  console.log('\n伺服器說這批資料本身有問題 —— 丟掉，不要塞住後面的');
+  console.log('\n同一批的欄位要對齊（PostgREST 要求每個物件的 key 一致）');
+  {
+    // 一問一答就是欄位數不同的兩列（回答多帶 model 與 token、花費）。
+    // 沒對齊的話 PostgREST 整批回 400 PGRST102，而 400 會被當成「資料本身有
+    // 問題」丟掉 —— 症狀是「這場對話沒有留下訊息」，看起來像沒存到。
+    const bg = makeBg();
+    bg.route([ok204('/rest/v1/ask_messages')]);
+    await bg.send({ type: 'syncPush', items: [
+      { id: 'm1', table: 'ask_messages',
+        row: { client_id: 'c1', role: 'user', text: '問題' } },
+      { id: 'm2', table: 'ask_messages',
+        row: { client_id: 'c2', role: 'assistant', text: '回答',
+               model: 'claude-sonnet-5', in_tok: 100, out_tok: 20, cost_usd: 0.0006 } },
+    ] });
+    await bg.send({ type: 'syncFlush' });
+    const body = JSON.parse(bg.posts('ask_messages')[0].init.body);
+    const sig = (r) => Object.keys(r).sort().join(',');
+    check('兩列的欄位一模一樣', sig(body[0]) === sig(body[1]),
+          `${sig(body[0])}\n         vs ${sig(body[1])}`);
+    check('缺的補 null 而不是省略',
+          body[0].model === null && body[0].cost_usd === null, JSON.stringify(body[0]));
+    check('原本就有的值沒被動到',
+          body[1].model === 'claude-sonnet-5' && body[1].cost_usd === 0.0006);
+  }
+  {
+    const bg = makeBg();
+    bg.route([ok204('/rest/v1/settings')]);
+    await bg.send({ type: 'syncPush',
+                    items: [{ id: 's', table: 'settings', row: { data: { speed: 1 } } }] });
+    await bg.send({ type: 'syncFlush' });
+    const body = JSON.parse(bg.posts('settings')[0].init.body);
+    check('只有一列時原封不動', body.length === 1 && !('null' in body[0]),
+          JSON.stringify(body));
+  }
+
+  console.log('\n伺服器說這批資料本身有問題 —— 丟掉，但要留下看得見的痕跡');
   {
     const bg = makeBg();
     bg.route([{ match: '/rest/v1/usage_events', status: 400,
@@ -464,6 +499,27 @@ const session = (over = {}) => Object.assign({
     await bg.send({ type: 'syncFlush' });
     // 留著只會每次重送、每次被拒，而且擋住排在後面的東西
     check('400 的項目被丟棄', bg.queue().length === 0, JSON.stringify(bg.queue()));
+
+    // 只寫 console 的話沒人會看到，而「紀錄少了幾筆」看起來像根本沒存到
+    const err = bg.store.get('lastSyncError');
+    check('有記下來給設定頁顯示', Boolean(err), JSON.stringify(err));
+    check('記了是哪張表、幾筆、什麼狀態',
+          err && err.table === 'usage_events' && err.count === 1 && err.status === 400,
+          JSON.stringify(err));
+    check('記了欄位名（欄位對不上時一眼看得出來）',
+          err && /nope/.test(err.columns || '') && /user_id/.test(err.columns || ''),
+          JSON.stringify(err && err.columns));
+    check('記了伺服器的原話', err && /does not exist/.test(err.error || ''),
+          JSON.stringify(err && err.error));
+  }
+  {
+    const bg = makeBg();
+    bg.route([ok204('/rest/v1/usage_events')]);
+    await bg.send({ type: 'syncPush', items: [
+      { id: 'a', table: 'usage_events', row: { client_id: 'c1' } },
+    ] });
+    await bg.send({ type: 'syncFlush' });
+    check('一切正常時不會留下錯誤紀錄', !bg.store.has('lastSyncError'));
   }
 
   console.log('\n同一個 id 重排只留最後一筆');

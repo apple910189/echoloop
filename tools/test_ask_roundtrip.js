@@ -49,6 +49,17 @@ function makeDb() {
   }
 
   function post(table, rows, prefer) {
+    // PostgREST 的批次寫入要求陣列裡每個物件的 key 完全一致，不一致回 400
+    // PGRST102。這條規則一定要照做 —— 少了它，一問一答（回答多帶 model 與
+    // token 幾個欄位）在假的伺服器上會過，在真的上面整批被拒，而拒了之後
+    // 佇列還把它當「資料本身有問題」丟掉，症狀就是「這場沒有留下訊息」。
+    if (rows.length > 1) {
+      const sig = (r) => Object.keys(r).sort().join(',');
+      const first = sig(rows[0]);
+      if (rows.some(r => sig(r) !== first)) {
+        return { status: 400, body: { code: 'PGRST102', message: 'All object keys must match' } };
+      }
+    }
     const merge = /resolution=merge-duplicates/.test(prefer || '');
     for (const row of rows) {
       const pk = pkOf(table, row);
