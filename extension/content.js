@@ -170,6 +170,41 @@
     toastTimer = setTimeout(() => toastNode.classList.remove('el-toast-show'), 900);
   }
 
+  // ---------- 複製到剪貼簿 ----------
+  //
+  // 走 navigator.clipboard，失敗才落到 execCommand。後者已經標為 deprecated，
+  // 但前者在頁面沒有焦點、或使用者腳本被塞進非安全情境時會直接 reject ——
+  // 那時候唯一還能用的就是它，所以兩條路都留著。
+  async function copyText(text, msg) {
+    const value = (text || '').trim();
+    if (!value) return false;
+    const ok = await writeClipboard(value);
+    toast(ok ? msg : '複製失敗');
+    return ok;
+  }
+
+  async function writeClipboard(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (err) {
+      // 落到下面的備援
+    }
+    try {
+      const ta = el('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;top:-1000px;left:0;opacity:0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch (err) {
+      return false;
+    }
+  }
+
   // ---------- 確認對話框 ----------
   //
   // 不用原生 confirm()：它會凍住整個頁面（含播放中的影片），而且只吃一串純文字 ——
@@ -2265,6 +2300,18 @@
     if (span && !span.classList.contains('el-w-skip')) armHover(span);
   }
 
+  // 把一次點擊換算成單字。字幕列是惰性切詞的（見 tokenizeRow），沒切過的列
+  // 點下去時 e.target 還是一整個文字節點；切完之後原本壓著的節點已經被換掉，
+  // 所以改用座標重新找一次。手機沒有 mouseover，這條路徑是常態而不是例外。
+  function wordSpanAt(row, e) {
+    const fresh = !row.dataset.tokenized;
+    if (fresh) tokenizeRow(row);
+    const hit = fresh ? null : (e.target.closest ? e.target.closest('.el-w') : null);
+    if (hit) return hit;
+    const under = document.elementFromPoint(e.clientX, e.clientY);
+    return under && under.closest ? under.closest('.el-w') : null;
+  }
+
   // 選段模式下的點擊：吃掉整列的點擊（否則會順便跳播），把座標換算成單字。
   // 註冊在 capture 階段，才搶得到 ↻ / 譯 這些按鈕自己的 handler。
   function onCueListClickCapture(e) {
@@ -2274,17 +2321,26 @@
     e.preventDefault();
     e.stopPropagation();
 
-    // 手機沒有 mouseover，這一列可能還沒切詞；切完之後原本壓著的節點已被換掉，
-    // 改用座標重新找一次
-    const fresh = !row.dataset.tokenized;
-    if (fresh) tokenizeRow(row);
-    let span = fresh ? null : e.target.closest('.el-w');
-    if (!span) {
-      const under = document.elementFromPoint(e.clientX, e.clientY);
-      span = under && under.closest ? under.closest('.el-w') : null;
-    }
+    const span = wordSpanAt(row, e);
     if (!span) return;
     pickWord(Number(row.dataset.index), Number(span.dataset.p), span.textContent);
+  }
+
+  // 非選段時點字幕列順便複製：壓在單字上就複製那個字，壓在空白處（時間欄、
+  // 句子右邊的留白、換行後那半列）就複製整句，壓在譯文那一列就複製譯文。
+  //
+  // 跳播照舊。點句跳播是這個清單本來的用途，複製是疊上去的，不是拿來換掉它的。
+  function copyOnCueClick(e, row, cue) {
+    // 使用者自己拉了一段文字要複製時，別搶他的剪貼簿
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && sel.toString().trim()) return;
+
+    const trans = e.target.closest && e.target.closest('.el-cue-trans');
+    if (trans) { copyText(trans.textContent, '已複製譯文'); return; }
+
+    const span = wordSpanAt(row, e);
+    if (span) copyText(span.textContent, `已複製「${span.textContent}」`);
+    else copyText(cue.text, '已複製整句');
   }
 
   function updatePickUI() {
@@ -2654,7 +2710,8 @@
       const text = el('span', 'el-cue-text', cue.text);
 
       row.append(loopBtn, trBtn, time, text);
-      row.addEventListener('click', () => {
+      row.addEventListener('click', (e) => {
+        copyOnCueClick(e, row, cue);
         const video = getVideo();
         if (!video) return;
         video.currentTime = cue.start;
