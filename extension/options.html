@@ -122,6 +122,20 @@
       登出只影響這台裝置，雲端的紀錄不會刪除。未登入時外掛照常運作，只是不留紀錄。
     </p>
   </section>
+
+  <!-- 被伺服器拒絕而丟棄的資料。只寫 console 的話沒人會看到，而症狀
+       （紀錄少了幾筆）看起來像根本沒存到 —— 那是最難查的一種。 -->
+  <section id="syncerr" class="hidden">
+    <h2>有資料沒送上去</h2>
+    <p class="note" style="margin-top:0">
+      伺服器拒絕了這一批，它已經被丟棄（留著會塞住後面的東西）。
+      通常是欄位跟資料表對不上。
+    </p>
+    <pre id="syncerr-detail"></pre>
+    <div class="row" style="margin-top:14px">
+      <button id="syncerr-clear">知道了</button>
+    </div>
+  </section>
 </main>
 <script src="supabase.js"></script>
 <script src="options.js"></script>

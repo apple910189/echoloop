@@ -50,6 +50,7 @@
     show('unconfigured', false);
     show('signin', !state.signedIn);
     show('account', state.signedIn);
+    await renderSyncError();
 
     if (state.signedIn) {
       $('who').textContent = (state.user && state.user.email) || '（讀不到 email）';
@@ -60,6 +61,26 @@
       $('email').focus();
     }
   }
+
+  async function renderSyncError() {
+    let err = null;
+    try {
+      err = (await chrome.storage.local.get('lastSyncError')).lastSyncError;
+    } catch (e) { /* 讀不到就當沒有 */ }
+    show('syncerr', Boolean(err));
+    if (!err) return;
+    $('syncerr-detail').textContent =
+      `時間　　${new Date(err.at).toLocaleString()}\n`
+      + `資料表　${err.table}（${err.count} 筆）\n`
+      + `欄位　　${err.columns || '（不明）'}\n`
+      + `狀態　　HTTP ${err.status}\n`
+      + `訊息　　${err.error || '（沒有內容）'}`;
+  }
+
+  $('syncerr-clear').addEventListener('click', async () => {
+    try { await chrome.storage.local.remove('lastSyncError'); } catch (e) { /* ignore */ }
+    await renderSyncError();
+  });
 
   $('form').addEventListener('submit', async (e) => {
     e.preventDefault();
