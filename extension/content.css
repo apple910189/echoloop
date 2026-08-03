@@ -363,10 +363,61 @@
 
 /* ---------- 已存的選段循環 ---------- */
 
+/* 平常只有一條細橫條，滑過去（或點一下釘住）才展開。展開的清單是絕對定位、
+   覆蓋在字幕上，不能把字幕往下推 —— 推的話游標底下那一句會位移，正要點的字
+   就跑掉了。 */
 .el-seg-list {
-  max-height: 30%;
-  overflow-y: auto;
+  position: relative;
+  flex-shrink: 0;
   border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.el-seg-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 10px;
+  font-size: 11px;
+  color: #888;
+  cursor: pointer;
+}
+
+.el-seg-bar:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.el-seg-count {
+  color: #aaa;
+}
+
+/* 收起來時仍要看得出正在循環哪一段 */
+.el-seg-now {
+  color: #3ea6ff;
+  font-variant-numeric: tabular-nums;
+}
+
+.el-seg-hint {
+  color: #666;
+}
+
+.el-seg-items {
+  display: none;
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  z-index: 5;
+  max-height: 260px;
+  overflow-y: auto;
+  background: rgba(24, 24, 24, 0.98);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.15);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
+}
+
+/* 清單本身也在 .el-seg-list 裡，所以從橫條滑進清單不會斷開 hover */
+.el-seg-list:hover .el-seg-items,
+.el-seg-list.el-seg-open .el-seg-items {
+  display: block;
 }
 
 .el-seg {

@@ -2679,12 +2679,35 @@
     }
   }
 
+  // 存起來的片段平常只佔一條細橫條，滑鼠移過去才展開。
+  //
+  // 展開的清單是覆蓋在字幕上，不是把字幕往下推 —— 推的話游標底下的那一句會
+  // 跟著位移，正要點的字就跑掉了（選段指示列出現時就是這個毛病）。
+  // 觸控沒有 hover，所以橫條也吃點擊：點一下釘住展開，再點一下收起來。
   function renderSegList() {
     const node = document.getElementById('el-seg-list');
     if (!node) return;
     node.replaceChildren();
-    if (!state.segLoops.length) { node.style.display = 'none'; return; }
+    if (!state.segLoops.length) {
+      node.style.display = 'none';
+      node.classList.remove('el-seg-open');
+      return;
+    }
     node.style.display = '';
+
+    const bar = el('div', 'el-seg-bar');
+    bar.append(el('span', 'el-seg-count', `選段 ${state.segLoops.length}`));
+    const now = activeSeg();
+    // 收起來的時候也要看得出正在循環哪一段，否則得展開才知道
+    bar.append(now
+      ? el('span', 'el-seg-now', `● ${fmtTime(now.start)}–${fmtTime(now.end)}`)
+      : el('span', 'el-seg-hint', '滑過展開'));
+    bar.addEventListener('click', () => node.classList.toggle('el-seg-open'));
+    node.appendChild(bar);
+
+    const items = el('div', 'el-seg-items');
+    node.appendChild(items);
+
     for (const seg of state.segLoops) {
       const on = seg.id === state.activeSegId;
       const row = el('div', on ? 'el-seg el-seg-on' : 'el-seg');
@@ -2703,7 +2726,7 @@
         toggleSeg(seg.id);
       });
       row.append(play, time, text, del);
-      node.appendChild(row);
+      items.appendChild(row);
     }
   }
 
