@@ -3041,6 +3041,8 @@
     sessionSaved: false,   // session 那一列只推一次，訊息才是每輪推
     view: 'chat',          // 'chat' | 'history'
     history: null,         // 歷史清單，null = 還沒載入
+    historyMsgs: null,     // Map<sessionId, 訊息[]>，跟清單一起拿回來
+    historyOpen: null,     // Set<sessionId>，展開中的那幾張
     historyScope: 'video', // 'video' | 'all'
     historyBusy: false,
     historyErr: '',
@@ -3116,6 +3118,10 @@
 
     const seq = askState.seq;
     const vkey = videoCacheKey();
+    // 問句的時間要在這裡取，不能等答完才一起蓋 —— 那樣一問一答會落在同一毫秒，
+    // 而 `order by created_at` 在時間相同時順序未定義，回答可能排到問題前面。
+    // 取真正的時刻同時也比較誠實：答案本來就是幾秒後才到的。
+    const askedAt = new Date().toISOString();
     askState.messages.push({ role: 'user', text: question });
     askState.busy = true;
     renderAsk();
@@ -3172,7 +3178,7 @@
       error: !answer,
     });
     renderAsk();
-    saveAskTurn(question, answer, res.usage);
+    saveAskTurn(question, answer, res.usage, askedAt);
   }
 
   // 把這一輪的問與答推上雲端。做在「答完之後」而不是「離開對話時」：
@@ -3180,7 +3186,7 @@
   //
   // 每一則訊息自己帶 client_id，重送只會留一列（伺服器那邊是 on conflict
   // do nothing），所以佇列重試永遠安全。
-  function saveAskTurn(question, answer, usage) {
+  function saveAskTurn(question, answer, usage, askedAt) {
     // 沒有橋接／沒登入的判斷只放在 cloudPush 一個地方。這裡本來也擋一次，
     // 但兩道互為備援的結果是拆掉任何一道都看不出差別 —— 那種防護反而讓人
     // 不確定真正生效的是哪一道。
@@ -3205,13 +3211,13 @@
           ctx_start: ctx ? ctx.start : null,
           ctx_end: ctx ? ctx.end : null,
           model: state.askModel,
-          created_at: now.toISOString(),
+          created_at: askedAt || now.toISOString(),
           updated_at: now.toISOString(),
         },
       });
     }
 
-    const mk = (role, text, extra) => {
+    const mk = (role, text, at, extra) => {
       const clientId = newId();
       return {
         id: `ask_msg:${clientId}`,
@@ -3222,15 +3228,17 @@
           role,
           text,
           is_error: false,
-          created_at: new Date().toISOString(),
+          created_at: at,
         }, extra || {}),
       };
     };
 
-    items.push(mk('user', question));
+    // 問句用送出當下的時間，回答用現在 —— 兩者本來就差了幾秒。
+    // 若都用同一個時間，讀回來的排序會不確定（見 sendAsk 裡的說明）。
+    items.push(mk('user', question, askedAt || now.toISOString()));
     // token 與花費掛在 assistant 那則。每一輪都整包重送，所以 in_tok 會隨著
     // 對話變長而增加 —— 那正是「愈問愈貴」看得見的地方。
-    items.push(mk('assistant', answer || '（沒有回覆內容）', {
+    items.push(mk('assistant', answer || '（沒有回覆內容）', now.toISOString(), {
       is_error: !answer,
       model: state.askModel,
       in_tok: (usage && usage.input_tokens) || 0,
@@ -3394,6 +3402,7 @@
     askState.historyBusy = true;
     askState.historyErr = '';
     askState.historyScope = thisVideoOnly ? 'video' : 'all';
+    askState.historyOpen = new Set();
     renderAsk();
 
     await probeBridge();
@@ -3403,8 +3412,8 @@
       limit: 50,
     }, CLOUD_TIMEOUT_MS);
 
-    askState.historyBusy = false;
     if (!res || !res.ok) {
+      askState.historyBusy = false;
       askState.history = [];
       // 沒登入是最常見的情形，而且是使用者自己能解的 —— 直接說怎麼解，
       // 不要只丟一個錯誤碼
@@ -3413,9 +3422,30 @@
         : (res && res.code === 'noconfig')
           ? '這台機器還沒接雲端（見設定頁）。'
           : `讀取失敗${res && res.code ? '：' + res.code : ''}`;
-    } else {
-      askState.history = Array.isArray(res.data) ? res.data : [];
+      renderAsk();
+      return;
     }
+
+    askState.history = Array.isArray(res.data) ? res.data : [];
+
+    // 連同每一場的問與答一起拿回來。歷史清單存在的理由就是「不用再問一次、
+    // 再花一次錢」，所以答案必須看得到 —— 只列出當初圈了哪句字幕，
+    // 對「我上次問到什麼結論」完全沒有幫助。
+    askState.historyMsgs = new Map();
+    if (askState.history.length) {
+      const msgs = await callBridge({
+        type: 'askMessagesBulk',
+        sessionIds: askState.history.map(r => r.id),
+      }, CLOUD_TIMEOUT_MS);
+      if (msgs && msgs.ok) {
+        for (const m of (msgs.data || [])) {
+          if (!askState.historyMsgs.has(m.session_id)) askState.historyMsgs.set(m.session_id, []);
+          askState.historyMsgs.get(m.session_id).push(m);
+        }
+      }
+    }
+
+    askState.historyBusy = false;
     renderAsk();
   }
 
@@ -3432,8 +3462,19 @@
     askState.ctx = row.ctx_text
       ? { text: row.ctx_text, start: row.ctx_start || 0, end: row.ctx_end || 0, ci: 0, cj: 0 }
       : null;
-    renderAsk();
+    // 開歷史清單時已經連訊息一起拿回來了，直接用 —— 少一次往返，
+    // 而且點下去是立刻出現，不會先閃一下「思考中」
+    const cached = askState.historyMsgs && askState.historyMsgs.get(row.id);
+    if (cached) {
+      askState.busy = false;
+      askState.messages = cached.map(m => ({
+        role: m.role, text: m.text, error: Boolean(m.is_error),
+      }));
+      renderAsk();
+      return;
+    }
 
+    renderAsk();
     const res = await callBridge({ type: 'askMessages', sessionId: row.id }, CLOUD_TIMEOUT_MS);
     if (seq !== askState.seq) return;   // 期間又點了別的
     askState.busy = false;
@@ -3493,18 +3534,89 @@
     }
 
     for (const row of rows) {
-      const item = el('div', 'el-ask-hist-item');
-      const when = el('span', 'el-ask-hist-when', fmtDay(row.created_at));
-      const what = el('span', 'el-ask-hist-text',
-        row.ctx_text || '（沒有框選內容）');
-      item.append(when, what);
-      if ((askState.historyScope || 'video') === 'all' && row.video_title) {
-        item.append(el('span', 'el-ask-hist-vid', row.video_title));
-      }
-      item.title = '點一下讀回這場對話';
-      item.addEventListener('click', () => openAskSession(row));
-      list.append(item);
+      list.append(renderHistRow(row));
     }
+  }
+
+  // 一場對話一張卡。收起來時看得到「問了什麼」與「答了什麼」的開頭，
+  // 展開就是完整的一問一答 —— 不必離開這個畫面，也不必再花一次錢重問。
+  function renderHistRow(row) {
+    const msgs = (askState.historyMsgs && askState.historyMsgs.get(row.id)) || [];
+    const open = askState.historyOpen && askState.historyOpen.has(row.id);
+    const card = el('div', `el-ask-hist-item${open ? ' el-ask-hist-open' : ''}`);
+
+    const head = el('div', 'el-ask-hist-head');
+    head.append(el('span', 'el-ask-hist-when', fmtDay(row.created_at)));
+    // 圈選的字幕是「當時在看哪一句」，跟問題本身是兩件事，兩個都要留著
+    if (row.ctx_text) head.append(el('span', 'el-ask-hist-ctx', row.ctx_text));
+    if (askState.historyScope === 'all' && row.video_title) {
+      head.append(el('span', 'el-ask-hist-vid', row.video_title));
+    }
+    head.append(el('span', 'el-ask-hist-caret', open ? '▾' : '▸'));
+    head.title = open ? '收起' : '展開這場對話';
+    head.addEventListener('click', () => {
+      if (!askState.historyOpen) askState.historyOpen = new Set();
+      if (open) askState.historyOpen.delete(row.id);
+      else askState.historyOpen.add(row.id);
+      renderAsk();
+    });
+    card.append(head);
+
+    if (!open) {
+      // 收起來時給一行摘要。沒有摘要就等於「只列出圈過哪句字幕」，
+      // 那正是這個清單原本沒用的地方。
+      const q = msgs.find(m => m.role === 'user');
+      const a = msgs.find(m => m.role === 'assistant' && !m.is_error);
+      if (q) card.append(el('div', 'el-ask-hist-peek el-ask-hist-peek-q', q.text));
+      if (a) card.append(el('div', 'el-ask-hist-peek', a.text));
+      if (!msgs.length) {
+        card.append(el('div', 'el-ask-hist-peek el-ask-hist-dim', '（這場沒有留下訊息）'));
+      }
+      return card;
+    }
+
+    const body = el('div', 'el-ask-hist-body');
+    for (const m of msgs) {
+      const line = el('div',
+        `el-ask-msg el-ask-${m.role}${m.is_error ? ' el-ask-err' : ''}`);
+      line.append(el('div', 'el-ask-text', m.text));
+      if (m.role === 'assistant' && !m.is_error) {
+        const copy = el('button', 'el-btn el-btn-sm el-btn-quiet el-ask-copy', '複製');
+        copy.addEventListener('click', (e) => {
+          e.stopPropagation();
+          copyText(m.text, '已複製回答');
+        });
+        line.append(copy);
+      }
+      body.append(line);
+    }
+    if (!msgs.length) {
+      body.append(el('div', 'el-ask-empty', '這場對話沒有留下訊息。'));
+    }
+
+    const foot = el('div', 'el-ask-hist-foot');
+    const cont = el('button', 'el-btn el-btn-sm', '接著問');
+    cont.title = '把這場對話讀回主畫面，接著問下去（會延續同一場紀錄）';
+    cont.addEventListener('click', () => openAskSession(row));
+    foot.append(cont);
+
+    // 這場總共花了多少 —— 決定「值不值得再問一次」時，這是唯一有用的數字
+    const spent = msgs.reduce((n, m) => n + (Number(m.cost_usd) || 0), 0);
+    if (spent > 0) foot.append(el('span', 'el-ask-hist-cost', `這場 $${spent.toFixed(4)}`));
+
+    if (row.ctx_start != null) {
+      const jump = el('button', 'el-btn el-btn-sm el-btn-quiet', '跳到片段');
+      jump.addEventListener('click', () => {
+        const video = getVideo();
+        if (!video) return;
+        video.currentTime = row.ctx_start;
+        video.play();
+      });
+      foot.append(jump);
+    }
+
+    card.append(body, foot);
+    return card;
   }
 
   // 只到「幾月幾日 幾點幾分」。秒數對回頭找東西沒有幫助，只是把每一列撐長。

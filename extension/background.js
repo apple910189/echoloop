@@ -883,15 +883,30 @@ async function askHistory(videoId, limit) {
   return await sb.sbFetch(path);
 }
 
+const MSG_COLS = 'session_id,role,text,is_error,model,in_tok,out_tok,cost_usd,created_at';
+const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
 async function askMessages(sessionId) {
   const sb = supa();
   if (!sb) return { ok: false, code: 'noconfig' };
-  if (!/^[0-9a-fA-F-]{36}$/.test(String(sessionId || ''))) {
-    return { ok: false, code: 'badreq' };
-  }
-  return await sb.sbFetch(
-    'ask_messages?select=role,text,is_error,model,in_tok,out_tok,cost_usd,created_at'
-    + `&session_id=eq.${sessionId}&order=created_at.asc`);
+  if (!UUID_RE.test(String(sessionId || ''))) return { ok: false, code: 'badreq' };
+  return await sb.sbFetch(`ask_messages?select=${MSG_COLS}`
+    + `&session_id=eq.${sessionId}&order=created_at.asc,role.desc`);
+}
+
+// 一次把多場對話的訊息全部拿回來。歷史清單要**直接看得到問與答** ——
+// 只列出「當初圈了哪句字幕」對「我上次問到什麼結論」完全沒有幫助，
+// 而那個結論正是使用者不想再花一次錢問的東西。
+//
+// 一場一個請求的話，50 場就是 50 次往返；用 in.() 一次要完。
+async function askMessagesBulk(sessionIds) {
+  const sb = supa();
+  if (!sb) return { ok: false, code: 'noconfig' };
+  const ids = (Array.isArray(sessionIds) ? sessionIds : [])
+    .map(String).filter(id => UUID_RE.test(id)).slice(0, 100);
+  if (!ids.length) return { ok: true, data: [] };
+  return await sb.sbFetch(`ask_messages?select=${MSG_COLS}`
+    + `&session_id=in.(${ids.join(',')})&order=created_at.asc,role.desc`);
 }
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -975,6 +990,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
   if (msg.type === 'askMessages') {
     askMessages(msg.sessionId).then(sendResponse)
+      .catch(e => sendResponse({ ok: false, code: 'internal', error: String(e && e.message || e) }));
+    return true;
+  }
+
+  if (msg.type === 'askMessagesBulk') {
+    askMessagesBulk(msg.sessionIds).then(sendResponse)
       .catch(e => sendResponse({ ok: false, code: 'internal', error: String(e && e.message || e) }));
     return true;
   }
