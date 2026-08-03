@@ -290,6 +290,323 @@ const session = (over = {}) => Object.assign({
     check('斷網也一定登得出去', r.ok === true && !env.store.has('sbSession'));
   }
 
+  // ================= 同步佇列（extension/background.js） =================
+  //
+  // 這一層決定「查過的東西會不會上傳」與「重送會不會把錢算成兩倍」。
+  // 一樣把真正的 background.js 跑起來，走它真正的 onMessage 介面下指令。
+
+  const bgSrc = fs.readFileSync(__dirname + '/../extension/background.js', 'utf8');
+
+  function makeBg({ signedIn = true } = {}) {
+    const store = new Map();
+    const calls = [];
+    let routes = [];
+    let listener = null;
+
+    const chrome = {
+      action: { onClicked: { addListener() {} } },
+      scripting: { executeScript: async () => [] },
+      tabs: { query: async () => [] },
+      runtime: {
+        getURL: (p) => `ext://${p}`,
+        onMessage: { addListener: (fn) => { listener = fn; } },
+        onInstalled: { addListener() {} },
+        onStartup: { addListener() {} },
+      },
+      storage: {
+        local: {
+          async get(keys) {
+            if (keys === null) return Object.fromEntries(store);
+            const list = Array.isArray(keys) ? keys : [keys];
+            const out = {};
+            for (const k of list) if (store.has(k)) out[k] = store.get(k);
+            return out;
+          },
+          async set(obj) { for (const [k, v] of Object.entries(obj)) store.set(k, v); },
+          async remove(keys) {
+            for (const k of (Array.isArray(keys) ? keys : [keys])) store.delete(k);
+          },
+          async getBytesInUse() { return 0; },
+        },
+      },
+    };
+
+    const fetch = async (url, init) => {
+      calls.push({ url, init });
+      if (url === 'ext://data/supabase.json') {
+        return { ok: true, status: 200,
+                 async json() { return { url: 'https://p.supabase.co', anonKey: 'anon-key' }; } };
+      }
+      if (url.includes('dev-key.json') || url.includes('wordlist.json')) {
+        return { ok: false, status: 404, async json() { return {}; } };
+      }
+      for (const r of routes) {
+        if (url.includes(r.match)) {
+          if (typeof r.reply === 'function') return await r.reply(url, init);
+          return { ok: r.status >= 200 && r.status < 300, status: r.status,
+                   async json() { return r.body; }, async text() { return JSON.stringify(r.body); } };
+        }
+      }
+      throw new Error(`沒有替身路由：${url}`);
+    };
+
+    const sandbox = {};
+    const quiet = { ...console, warn() {}, info() {} };
+    // supabase.js 先跑，把 EchoLoopSupabase 掛上 sandbox；background.js 的
+    // importScripts 在 node 底下是 undefined，所以它會跳過載入而直接用這一份。
+    new Function('chrome', 'fetch', 'console', 'self', src)(chrome, fetch, quiet, sandbox);
+    new Function('chrome', 'fetch', 'console', 'self', bgSrc)(chrome, fetch, quiet, sandbox);
+
+    if (signedIn) store.set('sbSession', session());
+
+    return {
+      store, calls,
+      route(list) { routes = list; },
+      queue: () => store.get('syncQueue') || [],
+      send: (m) => new Promise((resolve) => {
+        if (!listener(m, {}, resolve)) resolve(undefined);
+      }),
+      posts: (table) => calls.filter(c => c.url.includes(`/rest/v1/${table}`)
+                                       && c.init && c.init.method === 'POST'),
+    };
+  }
+
+  const ok204 = (match) => ({ match, reply: async () => ({ ok: true, status: 204 }) });
+
+  console.log('\n未登入時照樣成功，只是不排隊');
+  {
+    const bg = makeBg({ signedIn: false });
+    bg.route([]);
+    const r = await bg.send({ type: 'syncPush', items: [
+      { id: 'u1', table: 'usage_events', row: { client_id: 'c1', feature: 'ask',
+                                                model: 'claude-sonnet-5', cost_usd: 0.01 } },
+    ] });
+    check('回 ok', r && r.ok === true, JSON.stringify(r));
+    check('佇列是空的', bg.queue().length === 0);
+    check('沒有打任何 REST', bg.posts('usage_events').length === 0);
+  }
+
+  console.log('\n登入後排隊並送出');
+  {
+    const bg = makeBg();
+    bg.route([ok204('/rest/v1/usage_events')]);
+    const r = await bg.send({ type: 'syncPush', items: [
+      { id: 'u1', table: 'usage_events', row: { client_id: 'c1', feature: 'ask',
+                                                model: 'claude-sonnet-5', cost_usd: 0.01 } },
+    ] });
+    check('回報排了 1 筆', r.ok === true && r.queued === 1, JSON.stringify(r));
+    await bg.send({ type: 'syncFlush' });
+    check('送出後佇列清空', bg.queue().length === 0, JSON.stringify(bg.queue()));
+    const post = bg.posts('usage_events')[0];
+    const body = JSON.parse(post.init.body);
+    check('body 是陣列（批送）', Array.isArray(body) && body.length === 1);
+    check('user_id 被蓋章上去', body[0].user_id === 'u1');
+  }
+
+  console.log('\n衝突策略：重送不能把錢算成兩倍');
+  {
+    const bg = makeBg();
+    bg.route([ok204('/rest/v1/usage_events'), ok204('/rest/v1/settings')]);
+    await bg.send({ type: 'syncPush', items: [
+      { id: 'a', table: 'usage_events', row: { client_id: 'c1', cost_usd: 1 } },
+      { id: 'b', table: 'settings', row: { data: { speed: 1 } } },
+    ] });
+    await bg.send({ type: 'syncFlush' });
+    const usage = bg.posts('usage_events')[0].init.headers.Prefer;
+    const settings = bg.posts('settings')[0].init.headers.Prefer;
+    check('usage_events 用 ignore-duplicates（重送不重複計費）',
+          /resolution=ignore-duplicates/.test(usage), usage);
+    check('settings 用 merge-duplicates（後寫贏）',
+          /resolution=merge-duplicates/.test(settings), settings);
+    check('都要 return=minimal（不用回傳資料）', /return=minimal/.test(usage));
+  }
+  {
+    const bg = makeBg();
+    bg.route([ok204('/rest/v1/translations'), ok204('/rest/v1/ask_messages')]);
+    await bg.send({ type: 'syncPush', items: [
+      { id: 'a', table: 'translations', row: { video_id: 'v', sent_hash: 'h', text: '譯' } },
+      { id: 'b', table: 'ask_messages', row: { client_id: 'm1', role: 'user', text: 'q' } },
+    ] });
+    await bg.send({ type: 'syncFlush' });
+    // 對應本地 transPut 的 Object.assign({}, 舊, 新)：已有的優先
+    check('translations 是「有就不覆蓋」',
+          /ignore-duplicates/.test(bg.posts('translations')[0].init.headers.Prefer));
+    check('ask_messages 是 append-only',
+          /ignore-duplicates/.test(bg.posts('ask_messages')[0].init.headers.Prefer));
+  }
+
+  console.log('\n送不出去的要留著');
+  {
+    const bg = makeBg();
+    bg.route([{ match: '/rest/v1/usage_events',
+                reply: async () => { throw new Error('offline'); } }]);
+    await bg.send({ type: 'syncPush', items: [
+      { id: 'a', table: 'usage_events', row: { client_id: 'c1', cost_usd: 1 } },
+    ] });
+    const r = await bg.send({ type: 'syncFlush' });
+    check('回報失敗', r.ok === false, JSON.stringify(r));
+    check('項目留在佇列裡', bg.queue().length === 1, JSON.stringify(bg.queue()));
+    // 網路回來以後要能自己補送
+    bg.route([ok204('/rest/v1/usage_events')]);
+    const r2 = await bg.send({ type: 'syncFlush' });
+    check('網路回來後補送成功', r2.ok === true && r2.sent === 1, JSON.stringify(r2));
+    check('補送後佇列清空', bg.queue().length === 0);
+  }
+
+  console.log('\n伺服器說這批資料本身有問題 —— 丟掉，不要塞住後面的');
+  {
+    const bg = makeBg();
+    bg.route([{ match: '/rest/v1/usage_events', status: 400,
+                body: { message: 'column "nope" does not exist' } }]);
+    await bg.send({ type: 'syncPush', items: [
+      { id: 'a', table: 'usage_events', row: { nope: 1 } },
+    ] });
+    await bg.send({ type: 'syncFlush' });
+    // 留著只會每次重送、每次被拒，而且擋住排在後面的東西
+    check('400 的項目被丟棄', bg.queue().length === 0, JSON.stringify(bg.queue()));
+  }
+
+  console.log('\n同一個 id 重排只留最後一筆');
+  {
+    // syncPush 排完就會自動沖，所以要驗「累積在佇列裡的樣子」得先讓沖不出去。
+    // 這正是離線時的實際情形：設定連改兩次，只該送最後的狀態。
+    const bg = makeBg();
+    const offline = [{ match: '/rest/v1/', reply: async () => { throw new Error('offline'); } }];
+    bg.route(offline);
+    await bg.send({ type: 'syncPush',
+                    items: [{ id: 'settings', table: 'settings', row: { data: { speed: 1 } } }] });
+    await bg.send({ type: 'syncPush',
+                    items: [{ id: 'settings', table: 'settings', row: { data: { speed: 2 } } }] });
+    const q = bg.queue();
+    check('佇列裡只有一筆', q.length === 1, JSON.stringify(q));
+    check('留的是最後那筆', q[0] && q[0].row.data.speed === 2, JSON.stringify(q[0]));
+
+    bg.route([ok204('/rest/v1/settings')]);
+    await bg.send({ type: 'syncFlush' });
+    // 取最後一次 —— 前面那幾次是離線時打不出去的嘗試，也會被替身記下來
+    const posts = bg.posts('settings');
+    const body = JSON.parse(posts[posts.length - 1].init.body);
+    check('連上線後只送出最後的狀態', body.length === 1 && body[0].data.speed === 2,
+          JSON.stringify(body));
+  }
+
+  console.log('\n上傳途中同一筆又被改了一次 —— 新的那次不能被一起清掉');
+  {
+    // 這是最難自己發現的一種資料遺失：上傳成功後要把送出去的東西從佇列拿掉，
+    // 但如果只認 id，就會連「網路往返期間才排進來的新版本」一起刪掉 ——
+    // 那一版從沒送出去過，而且不會有任何錯誤訊息。
+    const bg = makeBg();
+    let release;
+    const held = new Promise(r => { release = r; });
+    let posted = [];
+    bg.route([{ match: '/rest/v1/settings', reply: async (url, init) => {
+      posted.push(JSON.parse(init.body));
+      await held;                       // 卡在網路往返中間
+      return { ok: true, status: 204 }; // 然後成功
+    } }]);
+
+    await bg.send({ type: 'syncPush',
+                    items: [{ id: 'settings', table: 'settings', row: { data: { speed: 1 } } }] });
+    // 上一次的 POST 還卡著，此時使用者又改了一次設定
+    await bg.send({ type: 'syncPush',
+                    items: [{ id: 'settings', table: 'settings', row: { data: { speed: 2 } } }] });
+    release();
+    await new Promise(r => setTimeout(r, 30));   // 讓那次沖跑完並寫回佇列
+
+    await bg.send({ type: 'syncFlush' });
+    const last = posted[posted.length - 1];
+    check('速度 2 那一版最後有送出去', last && last[0].data.speed === 2,
+          JSON.stringify(posted));
+    check('佇列最後是空的', bg.queue().length === 0, JSON.stringify(bg.queue()));
+  }
+
+  console.log('\n換帳號：離線期間累積的東西不能記到下一個人頭上');
+  {
+    const bg = makeBg();
+    bg.route([{ match: '/rest/v1/', reply: async () => { throw new Error('offline'); } }]);
+    await bg.send({ type: 'syncPush', items: [
+      { id: 'a', table: 'usage_events', row: { client_id: 'c1', cost_usd: 1 } },
+    ] });
+    // syncPush 觸發的那次沖是不等待的，先把它等完再換帳號，
+    // 不然驗到的是「換帳號的瞬間剛好有一次沖在飛」那個競態，而不是這裡要驗的事
+    await bg.send({ type: 'syncFlush' });
+    check('排隊時蓋的是當時那個人', bg.queue()[0].row.user_id === 'u1', JSON.stringify(bg.queue()));
+
+    // 還沒送出去就換人登入
+    const before = bg.posts('usage_events').length;   // 離線期間的失敗嘗試也算在內
+    bg.store.set('sbSession', session({ user: { id: 'u2', email: 'b@example.com' } }));
+    bg.route([ok204('/rest/v1/usage_events')]);
+    const r = await bg.send({ type: 'syncFlush' });
+
+    check('前一個帳號的東西不會記到新帳號頭上',
+          bg.posts('usage_events').length === before,
+          `換帳號後又送了 ${bg.posts('usage_events').length - before} 次`);
+    check('而且從佇列裡清掉', bg.queue().length === 0, JSON.stringify(bg.queue()));
+    check('回報成功（沒有東西要送）', r.ok === true && r.sent === 0, JSON.stringify(r));
+  }
+
+  console.log('\n併發 flush 只跑一次');
+  {
+    const bg = makeBg();
+    let n = 0;
+    bg.route([{ match: '/rest/v1/usage_events', reply: async () => {
+      n++;
+      await new Promise(r => setTimeout(r, 20));
+      return { ok: true, status: 204 };
+    } }]);
+    await bg.send({ type: 'syncPush', items: [
+      { id: 'a', table: 'usage_events', row: { client_id: 'c1' } },
+    ] });
+    await Promise.all([
+      bg.send({ type: 'syncFlush' }), bg.send({ type: 'syncFlush' }),
+      bg.send({ type: 'syncFlush' }), bg.send({ type: 'syncFlush' }),
+    ]);
+    check('沒有把同一批送兩次', n === 1, `實際送了 ${n} 次`);
+  }
+
+  console.log('\n不認識的表不排隊（bridge 是無差別轉送的）');
+  {
+    const bg = makeBg();
+    bg.route([]);
+    const r = await bg.send({ type: 'syncPush', items: [
+      { id: 'x', table: 'auth.users', row: { id: 'anything' } },
+      { id: 'y', table: 'pg_catalog.pg_tables', row: { a: 1 } },
+    ] });
+    check('通通擋下', r.ok === true && r.queued === 0, JSON.stringify(r));
+    check('佇列是空的', bg.queue().length === 0);
+  }
+
+  console.log('\n讀取端點');
+  {
+    const bg = makeBg();
+    bg.route([{ match: '/rest/v1/ask_messages', status: 200, body: [{ role: 'user', text: 'q' }] }]);
+    const bad = await bg.send({ type: 'askMessages', sessionId: '../../auth/users?select=*' });
+    check('非 uuid 的 sessionId 被擋下', bad.ok === false && bad.code === 'badreq',
+          JSON.stringify(bad));
+    const good = await bg.send({ type: 'askMessages',
+                                 sessionId: '11111111-2222-3333-4444-555555555555' });
+    check('合法 uuid 過得去', good.ok === true && good.data[0].text === 'q', JSON.stringify(good));
+  }
+  {
+    const bg = makeBg();
+    bg.route([{ match: '/rest/v1/ask_sessions', status: 200, body: [] }]);
+    await bg.send({ type: 'askHistory', videoId: 'dQw4w9WgXcQ', limit: 9999 });
+    const url = bg.calls.find(c => c.url.includes('ask_sessions')).url;
+    check('limit 有上限，不會被要求一次拉全部', /limit=100(&|$)/.test(url), url);
+    check('依影片過濾', /video_id=eq\.dQw4w9WgXcQ/.test(url), url);
+  }
+
+  console.log('\n未登入時讀取端點不會噴例外');
+  {
+    const bg = makeBg({ signedIn: false });
+    bg.route([]);
+    const r = await bg.send({ type: 'askHistory' });
+    check('回 signedout', r.ok === false && r.code === 'signedout', JSON.stringify(r));
+    const st = await bg.send({ type: 'authState' });
+    check('authState 回 signedIn:false', st.signedIn === false, JSON.stringify(st));
+    check('authState 不回傳任何 token', !JSON.stringify(st).includes('at-1'), JSON.stringify(st));
+  }
+
   console.log();
   if (failed) {
     console.log(`✗ ${failed} 項失敗`);
