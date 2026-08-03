@@ -1,0 +1,255 @@
+// 驗證 AI 提問這條路徑：送出去的請求長什麼樣，以及花費怎麼記帳。
+//
+// 兩件事壞掉都不會報錯，只會默默出事：
+//   - 上下文沒送到 → 模型給的是字典義，而字典義正是使用者已經有的東西
+//   - 帳目算錯     → 帳單默默變貴（Opus 的 output token 是 Haiku 的五倍價）
+//
+//     node tools/test_ask.js
+//
+// 做法跟 test_cache.js / test_bridge.js 一樣：餵假的 chrome / DOM 把真正的
+// background.js 與 content.js 跑起來，走它們自己的介面。不複製一份邏輯來測。
+
+const fs = require('fs');
+
+let failed = 0;
+function check(name, cond, extra) {
+  if (cond) { console.log(`  ✓ ${name}`); return; }
+  failed++;
+  console.log(`  ✗ ${name}`);
+  if (extra !== undefined) console.log('     ', extra);
+}
+
+// ---------- 第一段：background.js 送出去的請求 ----------
+
+const bgSrc = fs.readFileSync(__dirname + '/../extension/background.js', 'utf8');
+
+const sent = [];      // 每一次打到 API 的 body
+let listener = null;
+
+const chrome = {
+  action: { onClicked: { addListener() {} } },
+  scripting: { executeScript: async () => [] },
+  tabs: { query: async () => [] },
+  runtime: {
+    getURL: (p) => p,
+    onMessage: { addListener: (fn) => { listener = fn; } },
+    onInstalled: { addListener() {} },
+    onStartup: { addListener() {} },
+  },
+  storage: {
+    local: {
+      async get() { return {}; },
+      async set() {},
+      async remove() {},
+      async getBytesInUse() { return 0; },
+    },
+  },
+};
+
+// 假的金鑰檔 + 假的 API。回傳形狀照著真的 Messages API：thinking 區塊排在
+// text 前面（Sonnet 5 / Opus 5 開了 adaptive thinking 就是這樣），順便驗
+// callClaude 有沒有正確地挑出 text 而不是抓 content[0]。
+const fakeFetch = async (url, opts) => {
+  if (String(url).endsWith('dev-key.json')) {
+    return { ok: true, json: async () => ({ key: 'sk-ant-test-0123456789abcdef' }) };
+  }
+  const body = JSON.parse(opts.body);
+  sent.push(body);
+  return {
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    json: async () => ({
+      content: [
+        { type: 'thinking', thinking: '' },
+        { type: 'text', text: '這裡的 "cook" 是俚語，指做得很好。' },
+      ],
+      stop_reason: 'end_turn',
+      usage: { input_tokens: 1200, output_tokens: 80 },
+    }),
+  };
+};
+
+new Function('chrome', 'fetch', 'console', bgSrc)(
+  chrome, fakeFetch, { ...console, info() {}, warn() {}, error() {} },
+);
+
+const send = (msg) => new Promise((resolve) => {
+  if (!listener(msg, {}, resolve)) resolve(undefined);
+});
+
+const askMsg = (model) => ({
+  type: 'ask',
+  model,
+  context: '影片標題：How I Built This\n所選內容（01:02–01:05）：they really cooked',
+  messages: [{ role: 'user', text: '請解釋所選內容的意思。' }],
+});
+
+(async () => {
+  console.log('AI 提問：送出去的請求');
+
+  const res = await send(askMsg('claude-sonnet-5'));
+  const body = sent[sent.length - 1];
+  check('回得到純文字（不是 items）', res.ok && res.text === '這裡的 "cook" 是俚語，指做得很好。', res);
+  check('usage 有帶回來（記帳要用）', res.usage && res.usage.output_tokens === 80, res.usage);
+  check('用了指定的模型', body.model === 'claude-sonnet-5', body.model);
+  check('提問不套 json_schema', !body.output_config || !body.output_config.format, body.output_config);
+  check('Sonnet 5 帶 effort: low', body.output_config && body.output_config.effort === 'low', body.output_config);
+  check('影片背景進了 system', body.system.includes('所選內容（01:02–01:05）：they really cooked'));
+  check('system 也留著提問的規則', body.system.includes('依照影片的背景與上下文回答'));
+  check('對話內容照原樣送出', body.messages[0].content === '請解釋所選內容的意思。', body.messages);
+  check('role 正規化成 user/assistant', body.messages[0].role === 'user');
+
+  await send(askMsg('claude-haiku-4-5'));
+  const haiku = sent[sent.length - 1];
+  // haiku-4-5 這一代不吃 effort，傳了會直接 400 —— 那個 400 看起來像金鑰問題，很難查
+  check('Haiku 4.5 不帶 effort', !haiku.output_config, haiku.output_config);
+
+  await send(askMsg('claude-opus-5'));
+  check('Opus 5 帶 effort: low', sent[sent.length - 1].output_config.effort === 'low');
+
+  // 白名單：模型字串亂傳會 404，而 404 的訊息看起來也像金鑰問題
+  await send(askMsg('gpt-5-turbo'));
+  check('不認得的模型退回 Haiku', sent[sent.length - 1].model === 'claude-haiku-4-5',
+    sent[sent.length - 1].model);
+
+  const bad = await send({ type: 'ask', model: 'claude-sonnet-5', messages: [] });
+  check('空對話直接擋掉，不打 API', bad && bad.ok === false && bad.code === 'badreq', bad);
+
+  // 迴歸：callClaude 被改成 schema 可選之後，詞義那條路徑必須照舊送 json_schema
+  const before = sent.length;
+  await send({ type: 'gloss', entries: [{ i: 0, word: 'cook', ctx: 'they really cooked' }] });
+  const gloss = sent[sent.length - 1];
+  check('詞義路徑仍然套 json_schema',
+    sent.length === before + 1 && gloss.output_config.format.type === 'json_schema',
+    gloss.output_config);
+  check('詞義路徑仍然用 Haiku', gloss.model === 'claude-haiku-4-5', gloss.model);
+
+  // ---------- 第二段：content.js 的記帳與上下文 ----------
+
+  console.log('');
+  console.log('AI 提問：記帳與影片背景');
+
+  const store = new Map();
+  const stubEl = () => {
+    const node = {
+      style: {}, dataset: {}, children: [], textContent: '', title: '',
+      classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+      append() {}, appendChild() {}, replaceChildren() {}, remove() {},
+      addEventListener() {}, querySelector: () => null, querySelectorAll: () => [],
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }),
+      closest: () => null, focus() {},
+    };
+    return node;
+  };
+  const win = {
+    __echoloopLoaded: false,
+    location: { hostname: 'www.youtube.com', pathname: '/watch', origin: 'https://www.youtube.com',
+      search: '?v=abc123' },
+    innerWidth: 1440, innerHeight: 900,
+    localStorage: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    },
+    addEventListener() {}, removeEventListener() {}, postMessage() {},
+    getSelection: () => null,
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    ResizeObserver: class { observe() {} disconnect() {} },
+    getComputedStyle: () => ({ position: 'static' }),
+    requestAnimationFrame: () => 0, cancelAnimationFrame() {},
+    setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
+  };
+  win.window = win;
+  const doc = {
+    title: 'How I Built This - YouTube',
+    body: stubEl(), documentElement: stubEl(),
+    createElement: () => stubEl(),
+    createTextNode: () => ({}), createDocumentFragment: () => stubEl(),
+    getElementById: () => null,
+    querySelector: () => null, querySelectorAll: () => [],
+    addEventListener() {}, removeEventListener() {},
+    elementFromPoint: () => null,
+  };
+
+  // content.js 會攔 XHR / fetch 來偷字幕（installNetworkHooks），所以這兩個
+  // 一定要有樁，否則它在 top-level 就掛掉。indexedDB 是詞義快取的備援路徑。
+  class FakeXHR {
+    open() {} send() {} addEventListener() {} setRequestHeader() {}
+  }
+  const contentSrc = fs.readFileSync(__dirname + '/../extension/content.js', 'utf8');
+  new Function('window', 'document', 'localStorage', 'location', 'navigator',
+    'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval',
+    'requestAnimationFrame', 'cancelAnimationFrame', 'ResizeObserver',
+    'getComputedStyle', 'console', 'MutationObserver', 'XMLHttpRequest', 'fetch',
+    'indexedDB', contentSrc)(
+    win, doc, win.localStorage, win.location, { userAgent: 'node' },
+    win.setTimeout, win.clearTimeout, win.setInterval, win.clearInterval,
+    win.requestAnimationFrame, win.cancelAnimationFrame, win.ResizeObserver,
+    win.getComputedStyle, { ...console, log() {}, info() {}, warn() {}, error() {} },
+    class { observe() {} disconnect() {} },
+    FakeXHR, async () => ({ ok: false, status: 404, text: async () => '' }),
+    { open: () => ({ addEventListener() {} }) },
+  );
+
+  const el = win.__echoloop;
+  check('content.js 跑得起來並掛出除錯介面', Boolean(el && el.readUsage), Object.keys(el || {}));
+
+  const USAGE_KEY = 'echoloop-gloss-usage';
+  const today = new Date().toISOString().slice(0, 10);
+
+  // 單價表要跟 background.js 的白名單對得起來，否則會有模型算不出錢
+  check('每個可選模型都有單價', el.ASK_MODELS.every(m => el.PRICES[m.id]),
+    el.ASK_MODELS.map(m => m.id));
+
+  store.clear();
+  el.recordUsage({ input_tokens: 1_000_000, output_tokens: 1_000_000 }, 'claude-haiku-4-5');
+  let u = el.readUsage();
+  check('Haiku 1M in + 1M out = $6', Math.abs(u.totalUsd - 6) < 1e-9, u.totalUsd);
+
+  el.recordUsage({ input_tokens: 1_000_000, output_tokens: 1_000_000 }, 'claude-opus-5');
+  u = el.readUsage();
+  check('再加一次 Opus 5（$30）＝ $36', Math.abs(u.totalUsd - 36) < 1e-9, u.totalUsd);
+  check('今日金額同步累加', Math.abs(u.todayUsd - 36) < 1e-9, u.todayUsd);
+  check('累計次數有記', u.totalCalls === 2 && u.calls === 2, [u.totalCalls, u.calls]);
+
+  // 換日：今日歸零（每日上限要生效），累計不能跟著歸零
+  store.set(USAGE_KEY, JSON.stringify({
+    date: '2020-01-01', calls: 99, inTok: 5, outTok: 5, todayUsd: 12,
+    totalUsd: 36, totalCalls: 2,
+  }));
+  u = el.readUsage();
+  check('換日後今日歸零', u.calls === 0 && u.todayUsd === 0 && u.date === today, u);
+  check('換日後累計留著', u.totalUsd === 36 && u.totalCalls === 2, u);
+
+  // 升級相容：舊版記錄沒有 todayUsd（那時只有 Haiku 一種價），要能補算回來
+  store.set(USAGE_KEY, JSON.stringify({ date: today, calls: 3, inTok: 2_000_000, outTok: 1_000_000 }));
+  u = el.readUsage();
+  check('舊記錄用 Haiku 單價補算今日金額', Math.abs(u.todayUsd - 7) < 1e-9, u.todayUsd);
+  check('舊記錄沒有累計就從 0 起算', u.totalUsd === 0, u.totalUsd);
+
+  // 上下文：前後各幾句一起送，並標出所選範圍落在哪幾行
+  el.state.cues = [
+    { start: 0, end: 2, text: 'line zero' },
+    { start: 2, end: 4, text: 'line one' },
+    { start: 4, end: 6, text: 'they really cooked' },
+    { start: 6, end: 8, text: 'line three' },
+  ];
+  el.state.tracks = [];
+  el.state.trackIndex = -1;
+  el.askState.ctx = { text: 'they really cooked', start: 4, end: 6, ci: 2, cj: 2 };
+  const ctxBlock = el.askContextBlock();
+  check('背景帶了影片標題', ctxBlock.includes('How I Built This'), ctxBlock);
+  check('背景帶了所選內容', ctxBlock.includes('所選內容（0:04–0:06）：they really cooked'), ctxBlock);
+  check('背景帶了前一句', ctxBlock.includes('line one'), ctxBlock);
+  check('背景帶了後一句', ctxBlock.includes('line three'), ctxBlock);
+  check('所選那幾行有標記',
+    ctxBlock.split('\n').some(l => l.startsWith('>') && l.includes('they really cooked')), ctxBlock);
+
+  el.askState.ctx = null;
+  check('沒選內容時也組得出背景', el.askContextBlock().includes('沒有框選'), el.askContextBlock());
+
+  console.log('');
+  console.log(failed ? `${failed} 項失敗` : '全部通過');
+  process.exit(failed ? 1 : 0);
+})();
