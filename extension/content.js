@@ -26,7 +26,10 @@
     sentenceLoop: null,   // 單句循環 {start, end, index}
     segLoops: [],         // 這部影片存下來的選段循環 [{id, start, end, text}]
     activeSegId: null,    // 正在循環的選段 id
-    pick: null,           // 選段進行中：null | {from: null | {ci, pos, word}}
+    pick: null,           // 挑字進行中：null | {mode:'seg'|'ask', from: null | {ci, pos, word}}
+    askOpen: false,       // AI 提問視窗是否開著
+    askPos: null,         // 提問視窗的 {left, top, width, height}
+    askModel: 'claude-sonnet-5',   // 提問用的模型（詞義／翻譯不受影響，永遠是 haiku）
     cues: [],             // [{start, end, text}]
     tracks: [],           // caption tracks（來自 player response）
     trackIndex: -1,
@@ -60,6 +63,10 @@
       if (typeof s.panelCollapsed === 'boolean') state.panelCollapsed = s.panelCollapsed;
       if (typeof s.glossEnabled === 'boolean') state.glossEnabled = s.glossEnabled;
       if (typeof s.glossDailyCap === 'number') state.glossDailyCap = clamp(s.glossDailyCap, 0, 10000);
+      if (typeof s.askOpen === 'boolean') state.askOpen = s.askOpen;
+      if (isPoint(s.askPos)) state.askPos = s.askPos;
+      // 白名單過濾：舊設定可能存著已經下架的模型名，那會讓每次提問都 404
+      if (ASK_MODELS.some(m => m.id === s.askModel)) state.askModel = s.askModel;
       if (isPoint(s.panelPos)) state.panelPos = s.panelPos;
       if (isPoint(s.miniPos)) state.miniPos = s.miniPos;
       if (isPoint(s.sidebarPos)) state.sidebarPos = s.sidebarPos;
@@ -83,6 +90,9 @@
         sidebarWidth: state.sidebarWidth,
         glossEnabled: state.glossEnabled,
         glossDailyCap: state.glossDailyCap,
+        askOpen: state.askOpen,
+        askPos: state.askPos,
+        askModel: state.askModel,
       }));
     } catch (e) { /* ignore */ }
   }
@@ -501,14 +511,22 @@
     return cue.start + (cue.end - cue.start) * (clamp(pos, 0, len) / len) + pad;
   }
 
-  function startPick() {
-    if (state.pick) { cancelPick('取消選段'); return; }
-    state.pick = { from: null };
+  // 挑字模式有兩個用途：圈出循環片段（mode 'seg'）與圈出要拿去問 AI 的內容
+  // （mode 'ask'）。點兩個字的操作、時間換算、跨句與倒著點的處理完全一樣，
+  // 只有選完之後拿它去做什麼不同，所以共用同一套狀態。
+  function startPick(mode = 'seg') {
+    if (state.pick) {
+      const same = state.pick.mode === mode;
+      cancelPick(same ? (mode === 'ask' ? '取消選取' : '取消選段') : null);
+      if (same) return;
+    }
+    state.pick = { mode, from: null };
     if (!state.sidebarOpen) toggleSidebar(true);
     cancelHover();
     hideGloss();
     updatePickUI();
-    toast(state.cues.length ? '選段：點起點的單字' : '選段：字幕載入後點起點的單字');
+    const what = mode === 'ask' ? '選取' : '選段';
+    toast(state.cues.length ? `${what}：點起點的單字` : `${what}：字幕載入後點起點的單字`);
   }
 
   function cancelPick(msg) {
@@ -519,6 +537,7 @@
 
   function pickWord(ci, pos, word) {
     if (!state.pick) return;
+    const mode = state.pick.mode;
     if (!state.pick.from) {
       state.pick.from = { ci, pos, word };
       updatePickUI();
@@ -532,7 +551,14 @@
     const start = wordTime(a.ci, a.pos, -SEG_PAD);
     const end = wordTime(b.ci, b.pos + b.word.length, SEG_PAD);
     if (start == null || end == null || !(end > start)) {
-      cancelPick('選段失敗：這兩個字算不出片段');
+      cancelPick(mode === 'ask' ? '選取失敗：這兩個字算不出範圍' : '選段失敗：這兩個字算不出片段');
+      return;
+    }
+
+    if (mode === 'ask') {
+      state.pick = null;
+      updatePickUI();
+      setAskContext({ text: rangeText(a, b), start, end, ci: a.ci, cj: b.ci });
       return;
     }
 
@@ -2148,24 +2174,77 @@
     }
   }
 
+  // ---------- 模型與計價 ----------
+  //
+  // 每 MTok 的美金單價（in / out）。詞義與翻譯永遠走 haiku（那是整批、格式固定的
+  // 工作，貴的模型買不到什麼）；只有 AI 提問讓使用者挑，因為「這句話在這部影片
+  // 裡是什麼意思」答得好不好差很多。
+  //
+  // 這份表要跟 background.js 的 ASK_MODELS 白名單一致 —— 那邊擋掉不認得的
+  // model 字串，這邊負責把錢算對。單價改了就改這裡，累計金額是即時換算的。
+  const PRICES = {
+    'claude-haiku-4-5': { in: 1, out: 5 },
+    'claude-sonnet-5': { in: 3, out: 15 },
+    'claude-opus-5': { in: 5, out: 25 },
+  };
+
+  const GLOSS_MODEL = 'claude-haiku-4-5';
+
+  const ASK_MODELS = [
+    { id: 'claude-sonnet-5', label: 'Sonnet 5（預設）' },
+    { id: 'claude-haiku-4-5', label: 'Haiku 4.5（最便宜）' },
+    { id: 'claude-opus-5', label: 'Opus 5（最強）' },
+  ];
+
+  function modelCostUsd(model, usage) {
+    const p = PRICES[model] || PRICES[GLOSS_MODEL];
+    if (!usage) return 0;
+    return ((usage.input_tokens || 0) * p.in + (usage.output_tokens || 0) * p.out) / 1e6;
+  }
+
   // ---------- 用量計數 ----------
+  //
+  // 記兩筆帳：今日（每天歸零，用來擋每日上限）與累計（永遠往上加，就是面板上
+  // 那個「整體花費」）。金額在寫入時就換算好而不是事後從 token 數推算 ——
+  // 多模型之後 token 數已經不足以還原花了多少錢，一批 opus 的 output token
+  // 是同樣數量 haiku 的五倍價。
 
   const USAGE_KEY = 'echoloop-gloss-usage';
 
-  function readUsage() {
-    try {
-      const u = JSON.parse(localStorage.getItem(USAGE_KEY) || '{}');
-      const today = new Date().toISOString().slice(0, 10);
-      if (u.date !== today) return { date: today, calls: 0, inTok: 0, outTok: 0 };
-      return u;
-    } catch (e) {
-      return { date: new Date().toISOString().slice(0, 10), calls: 0, inTok: 0, outTok: 0 };
-    }
+  function blankUsage(today) {
+    return { date: today, calls: 0, inTok: 0, outTok: 0, todayUsd: 0 };
   }
 
-  function recordUsage(usage) {
+  function readUsage() {
+    const today = new Date().toISOString().slice(0, 10);
+    let u;
+    try {
+      u = JSON.parse(localStorage.getItem(USAGE_KEY) || '{}');
+    } catch (e) {
+      u = {};
+    }
+    const total = {
+      totalUsd: Number(u.totalUsd) || 0,
+      totalCalls: Number(u.totalCalls) || 0,
+    };
+    // 換日：只清今日那幾欄，累計要留著
+    if (u.date !== today) return Object.assign(blankUsage(today), total);
+    // 舊版記錄沒有 todayUsd（那時只有 haiku 一種價），用舊公式補回來，
+    // 免得升級當天的花費憑空消失
+    if (typeof u.todayUsd !== 'number') {
+      u.todayUsd = ((u.inTok || 0) * PRICES[GLOSS_MODEL].in
+        + (u.outTok || 0) * PRICES[GLOSS_MODEL].out) / 1e6;
+    }
+    return Object.assign(blankUsage(today), u, total);
+  }
+
+  function recordUsage(usage, model) {
     const u = readUsage();
+    const cost = modelCostUsd(model || GLOSS_MODEL, usage);
     u.calls += 1;
+    u.totalCalls += 1;
+    u.todayUsd += cost;
+    u.totalUsd += cost;
     if (usage) {
       u.inTok += usage.input_tokens || 0;
       u.outTok += usage.output_tokens || 0;
@@ -2178,18 +2257,26 @@
     return readUsage().calls < state.glossDailyCap;
   }
 
-  // claude-haiku-4-5：input $1 / output $5 per MTok
   function usageCostUsd(u) {
-    return u.inTok * 1e-6 + u.outTok * 5e-6;
+    return u.todayUsd || 0;
   }
 
   function updateUsageLabel() {
-    const node = document.getElementById('el-gloss-usage');
-    if (!node) return;
     const u = readUsage();
-    node.textContent = u.calls
-      ? `今日 ${u.calls} 次 ≈ $${usageCostUsd(u).toFixed(4)}`
-      : '今日 0 次';
+    const node = document.getElementById('el-gloss-usage');
+    if (node) {
+      node.textContent = u.calls
+        ? `今日 ${u.calls} 次 ≈ $${usageCostUsd(u).toFixed(4)}`
+        : '今日 0 次';
+    }
+    // 提問視窗顯示的是「整體花費」：那才是使用者想知道的數字，
+    // 今日多少對「這個功能到底花了我多少錢」沒有幫助
+    const cost = document.getElementById('el-ask-cost');
+    if (cost) {
+      cost.textContent = `累計 $${(u.totalUsd || 0).toFixed(4)}`;
+      cost.title = `全部功能（詞義／翻譯／提問）累計 ${u.totalCalls || 0} 次呼叫，`
+        + `共約 $${(u.totalUsd || 0).toFixed(4)}；今日 ${u.calls} 次 ≈ $${usageCostUsd(u).toFixed(4)}`;
+    }
   }
 
   // ---------- 詞庫維護：重查 / 匯出 / 匯入 ----------
@@ -2390,10 +2477,15 @@
 
   function updatePickUI() {
     const picking = Boolean(state.pick);
+    const mode = picking ? state.pick.mode : null;
     const sidebar = document.getElementById('el-sidebar');
     if (sidebar) sidebar.classList.toggle('el-picking', picking);
     const btn = document.getElementById('el-pick-btn');
-    if (btn) btn.classList.toggle('el-btn-on', picking);
+    if (btn) btn.classList.toggle('el-btn-on', mode === 'seg');
+    for (const id of ['el-ask-btn', 'el-ask-pick']) {
+      const b = document.getElementById(id);
+      if (b) b.classList.toggle('el-btn-on', mode === 'ask');
+    }
 
     document.querySelectorAll('.el-w-from').forEach(n => n.classList.remove('el-w-from'));
     const from = state.pick && state.pick.from;
@@ -2408,11 +2500,12 @@
     hint.replaceChildren();
     if (!picking) { hint.style.display = 'none'; return; }
     hint.style.display = '';
+    const what = mode === 'ask' ? '要問的內容' : '片段';
     hint.append(el('span', 'el-hint-text', from
       ? `起點「${from.word}」—— 再點結束的單字（可跨句）`
-      : '點字幕上的第一個單字當起點'));
+      : `點字幕上的第一個單字，圈出${what}`));
     const cancel = el('button', 'el-btn el-btn-sm el-btn-quiet', '取消');
-    cancel.addEventListener('click', () => cancelPick('取消選段'));
+    cancel.addEventListener('click', () => cancelPick(mode === 'ask' ? '取消選取' : '取消選段'));
     hint.append(cancel);
   }
 
@@ -2868,6 +2961,357 @@
     }
   }
 
+  // ---------- AI 提問 ----------
+  //
+  // YouTube 自己的 Ask 只能手打問題，而精聽時真正卡住的往往是「剛剛那幾個字」——
+  // 要問它就得先把它抄出來，抄的過程比問還累。這裡沿用選段那套挑字操作：
+  // 點兩個字圈出範圍，範圍直接落進對話框，剩下的只是按送出。
+  //
+  // 「依影片背景解釋」靠的是送出去的 system：影片標題、所選內容、以及前後各幾句
+  // 字幕。沒有那段上下文，模型只能給字典義 —— 而字典義正是使用者已經有的東西。
+
+  const ASK_CTX_LINES = 4;      // 所選範圍前後各附幾句字幕當背景
+  const ASK_MAX_TURNS = 20;     // 一場對話最多留幾則（每輪都整包重送，太長會愈問愈貴）
+
+  const askState = {
+    ctx: null,        // {text, start, end, ci, cj}
+    messages: [],     // [{role:'user'|'assistant', text}]
+    busy: false,
+    seq: 0,           // 換影片／清除時遞增，用來丟掉回得太晚的答案
+  };
+
+  const ASK_SUGGESTIONS = [
+    ['解釋', '請解釋所選內容的意思。'],
+    ['翻譯', '請把所選內容翻成自然的繁體中文。'],
+    ['俚語／背景', '所選內容裡有沒有俚語、雙關或文化背景？請說明。'],
+    ['文法', '請拆解所選內容的文法結構。'],
+  ];
+
+  function resetAsk() {
+    askState.ctx = null;
+    askState.messages = [];
+    askState.busy = false;
+    askState.seq++;
+    renderAsk();
+  }
+
+  function setAskContext(ctx) {
+    askState.ctx = ctx;
+    // 換了要問的內容就等於換了話題，舊對話留著只會讓模型答錯段落
+    askState.messages = [];
+    askState.seq++;
+    askState.busy = false;
+    toggleAsk(true);
+    renderAsk();
+    const input = document.getElementById('el-ask-input');
+    if (input) input.focus();
+  }
+
+  // 組出送進 system 的影片背景。前後各附幾句是刻意的：使用者圈的常常是半句話，
+  // 代名詞指誰、省略的主詞是什麼，全靠旁邊那幾句才看得出來。
+  function askContextBlock() {
+    const ctx = askState.ctx;
+    const lines = [`影片標題：${videoTitle()}`];
+    const track = state.tracks[state.trackIndex];
+    if (track) lines.push(`字幕軌：${trackLabel(track)}`);
+    if (!ctx) {
+      lines.push('（使用者這次沒有框選字幕，請就影片整體與他的問題回答。）');
+      return lines.join('\n');
+    }
+    lines.push(`所選內容（${fmtTime(ctx.start)}–${fmtTime(ctx.end)}）：${ctx.text}`);
+    const from = Math.max(0, (ctx.ci ?? 0) - ASK_CTX_LINES);
+    const to = Math.min(state.cues.length - 1, (ctx.cj ?? 0) + ASK_CTX_LINES);
+    const around = [];
+    for (let i = from; i <= to; i++) {
+      const cue = state.cues[i];
+      if (!cue) continue;
+      const mark = (i >= (ctx.ci ?? 0) && i <= (ctx.cj ?? 0)) ? '>' : ' ';
+      around.push(`${mark} ${fmtTime(cue.start)} ${cue.text}`);
+    }
+    if (around.length) {
+      lines.push('前後字幕（「>」那幾行涵蓋所選內容）：');
+      lines.push(around.join('\n'));
+    }
+    return lines.join('\n');
+  }
+
+  async function sendAsk(text) {
+    const question = (text || '').trim();
+    if (!question || askState.busy) return;
+
+    const seq = askState.seq;
+    const vkey = videoCacheKey();
+    askState.messages.push({ role: 'user', text: question });
+    askState.busy = true;
+    renderAsk();
+
+    // 一定要先探測再判斷。glossState.hasBridge 初始是 null（＝還沒探測過），
+    // 而 llmBlockReason 把 null 當成「沒有 bridge」—— 少了這一步，關掉「詞義」
+    // 的人第一次提問就會被擋下並收到「此環境不支援查詢」，而橋接其實好好的。
+    // 其他三條 LLM 路徑（預跑、hover、翻譯）也都是這個順序。
+    await probeBridge();
+    const blocked = llmBlockReason();
+    if (blocked) {
+      if (seq !== askState.seq) return;
+      askState.busy = false;
+      askState.messages.push({ role: 'assistant', text: `（${blocked}）`, error: true });
+      renderAsk();
+      return;
+    }
+    // 每一輪都整包重送（API 是無狀態的），所以太長的對話會愈問愈貴 —— 砍掉最舊的
+    if (askState.messages.length > ASK_MAX_TURNS) {
+      askState.messages = askState.messages.slice(-ASK_MAX_TURNS);
+    }
+
+    const res = await callBridge({
+      type: 'ask',
+      model: state.askModel,
+      context: askContextBlock(),
+      messages: askState.messages,
+    }, 120000);
+
+    // 期間換了影片、按了清除、或又選了別段 —— 這個答案已經不屬於現在這場對話
+    if (seq !== askState.seq || videoCacheKey() !== vkey) return;
+
+    askState.busy = false;
+    if (!res || !res.ok) {
+      const code = noteLlmFailure(res);
+      // 把原因寫進對話裡而不是只跳一則 toast：問答視窗才是使用者正在看的地方，
+      // 而 toast 三秒就沒了、也留不住錯誤碼
+      const detail = (res && res.error ? String(res.error).slice(0, 200) : '');
+      askState.messages.push({
+        role: 'assistant',
+        text: `（回答失敗${code ? '：' + code : ''}）${detail ? '\n' + detail : ''}`
+          + (code === 'auth' ? '\n請檢查 .env 的 ANTHROPIC_API_KEY，再跑 tools/sync_key.py' : '')
+          + (code === 'rate' ? '\n速率限制，稍等一下再問一次' : ''),
+        error: true,
+      });
+      renderAsk();
+      return;
+    }
+    recordUsage(res.usage, state.askModel);
+    const answer = (res.text || '').trim();
+    askState.messages.push({
+      role: 'assistant',
+      text: answer || '（沒有回覆內容）',
+      error: !answer,
+    });
+    renderAsk();
+  }
+
+  function toggleAsk(open) {
+    const box = document.getElementById('el-ask');
+    if (!box) return;
+    state.askOpen = open != null ? open : box.style.display === 'none';
+    box.style.display = state.askOpen ? '' : 'none';
+    saveSettings();
+    if (state.askOpen) {
+      renderAsk();
+      updateUsageLabel();
+    } else if (state.pick && state.pick.mode === 'ask') {
+      cancelPick(null);
+    }
+  }
+
+  // 按鈕與快捷鍵的入口：開視窗，並直接進入挑字模式 —— 使用者按「AI 提問」
+  // 想做的事就是「圈一段來問」，不該還要再按一次「重選」
+  function startAsk() {
+    toggleAsk(true);
+    startPick('ask');
+  }
+
+  function buildAskPanel() {
+    let box = document.getElementById('el-ask');
+    if (box) box.remove();
+    box = el('div', 'el-ask');
+    box.id = 'el-ask';
+    if (IS_MOBILE_YT) box.classList.add('el-mobile');
+
+    const header = el('div', 'el-ask-header');
+    if (!IS_MOBILE_YT) header.title = '按住拖曳';
+    header.append(el('span', 'el-ask-title', 'AI 提問'));
+
+    const modelSelect = el('select', 'el-ask-model');
+    modelSelect.id = 'el-ask-model';
+    modelSelect.title = '選擇回答用的模型（愈強愈貴，價格見累計花費）';
+    for (const m of ASK_MODELS) {
+      const opt = el('option', null, m.label);
+      opt.value = m.id;
+      modelSelect.appendChild(opt);
+    }
+    modelSelect.value = state.askModel;
+    modelSelect.addEventListener('change', () => {
+      state.askModel = modelSelect.value;
+      saveSettings();
+      toast(`EchoLoop：提問改用 ${modelSelect.options[modelSelect.selectedIndex].text}`);
+    });
+
+    const cost = el('span', 'el-ask-cost');
+    cost.id = 'el-ask-cost';
+
+    const closeBtn = el('button', 'el-btn el-close-btn', '✕');
+    closeBtn.title = '關閉提問視窗（快捷鍵 H）';
+    closeBtn.addEventListener('click', () => toggleAsk(false));
+
+    header.append(modelSelect, cost, closeBtn);
+
+    // 所選內容列：圈了什麼、涵蓋哪一段時間，以及重選／清空
+    const ctxBar = el('div', 'el-ask-ctx');
+    ctxBar.id = 'el-ask-ctx';
+
+    const list = el('div', 'el-ask-list');
+    list.id = 'el-ask-list';
+
+    const chips = el('div', 'el-ask-chips');
+    chips.id = 'el-ask-chips';
+
+    const form = el('div', 'el-ask-form');
+    const input = el('textarea', 'el-ask-input');
+    input.id = 'el-ask-input';
+    input.rows = 2;
+    input.placeholder = '問點什麼…（Enter 送出，Shift+Enter 換行）';
+    input.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+      e.preventDefault();
+      const text = input.value;
+      input.value = '';
+      sendAsk(text);
+    });
+    const sendBtn = el('button', 'el-btn el-ask-send', '送出');
+    sendBtn.id = 'el-ask-send';
+    sendBtn.addEventListener('click', () => {
+      const text = input.value;
+      input.value = '';
+      sendAsk(text);
+    });
+    form.append(input, sendBtn);
+
+    box.append(header, ctxBar, list, chips, form);
+    document.body.appendChild(box);
+
+    if (!IS_MOBILE_YT) {
+      makeDraggable(box, header, { onDrop: saveAskBox });
+      applyAskBox(box);
+      let sizeTimer = null;
+      new ResizeObserver(() => {
+        clearTimeout(sizeTimer);
+        sizeTimer = setTimeout(saveAskBox, 300);
+      }).observe(box);
+    }
+    box.style.display = state.askOpen ? '' : 'none';
+    renderAsk();
+    updateUsageLabel();
+  }
+
+  function applyAskBox(box) {
+    const saved = state.askPos;
+    if (!saved) return;
+    if (saved.width) box.style.width = `${saved.width}px`;
+    if (saved.height) box.style.height = `${saved.height}px`;
+    const pos = clampPos(saved, saved.width || box.offsetWidth);
+    box.style.left = `${pos.left}px`;
+    box.style.top = `${pos.top}px`;
+    box.style.right = 'auto';
+    box.style.bottom = 'auto';
+  }
+
+  function saveAskBox() {
+    const box = document.getElementById('el-ask');
+    if (!box) return;
+    const r = box.getBoundingClientRect();
+    if (!r.width || !r.height) return;   // 關起來時量到的是 0，別把記住的尺寸洗掉
+    state.askPos = { left: r.left, top: r.top, width: r.width, height: r.height };
+    saveSettings();
+  }
+
+  function renderAsk() {
+    renderAskCtx();
+    renderAskList();
+    renderAskChips();
+    const send = document.getElementById('el-ask-send');
+    if (send) {
+      send.disabled = askState.busy;
+      send.textContent = askState.busy ? '…' : '送出';
+    }
+  }
+
+  function renderAskCtx() {
+    const bar = document.getElementById('el-ask-ctx');
+    if (!bar) return;
+    bar.replaceChildren();
+    const ctx = askState.ctx;
+
+    const pick = el('button', 'el-btn el-btn-sm', ctx ? '重選' : '選取字幕');
+    pick.id = 'el-ask-pick';
+    pick.title = '在字幕上點兩個單字圈出要問的內容（快捷鍵 H）';
+    pick.addEventListener('click', () => startPick('ask'));
+
+    if (!ctx) {
+      bar.append(el('span', 'el-ask-ctx-empty', '尚未選取內容 —— 也可以直接發問'), pick);
+      updatePickUI();
+      return;
+    }
+
+    const time = el('span', 'el-ask-ctx-time', `${fmtTime(ctx.start)}–${fmtTime(ctx.end)}`);
+    time.title = '點一下跳到這一段播放';
+    time.addEventListener('click', () => {
+      const video = getVideo();
+      if (!video) return;
+      video.currentTime = ctx.start;
+      video.play();
+    });
+    const text = el('span', 'el-ask-ctx-text', ctx.text);
+    text.title = `${ctx.text}\n（點一下複製）`;
+    text.addEventListener('click', () => copyText(ctx.text, '已複製所選內容'));
+
+    const clear = el('button', 'el-btn el-btn-sm el-btn-quiet', '✕');
+    clear.title = '清除所選內容與這場對話';
+    clear.addEventListener('click', () => resetAsk());
+
+    bar.append(time, text, pick, clear);
+    updatePickUI();
+  }
+
+  function renderAskList() {
+    const list = document.getElementById('el-ask-list');
+    if (!list) return;
+    list.replaceChildren();
+    if (!askState.messages.length && !askState.busy) {
+      list.append(el('div', 'el-ask-empty', askState.ctx
+        ? '選好了 —— 點下面的建議或自己打一句問題'
+        : '按「選取字幕」在字幕上點兩個單字圈出要問的內容'));
+      return;
+    }
+    for (const m of askState.messages) {
+      const row = el('div', `el-ask-msg el-ask-${m.role}${m.error ? ' el-ask-err' : ''}`);
+      row.append(el('div', 'el-ask-text', m.text));
+      if (m.role === 'assistant' && !m.error) {
+        const copy = el('button', 'el-btn el-btn-sm el-btn-quiet el-ask-copy', '複製');
+        copy.addEventListener('click', () => copyText(m.text, '已複製回答'));
+        row.append(copy);
+      }
+      list.append(row);
+    }
+    if (askState.busy) list.append(el('div', 'el-ask-msg el-ask-assistant el-ask-wait', '思考中…'));
+    list.scrollTop = list.scrollHeight;
+  }
+
+  // 建議 prompt：讓「圈完就能問」真的只差一下點擊。開始問之後就收起來，
+  // 那時使用者已經在打字了，這排按鈕只是佔位置。
+  function renderAskChips() {
+    const chips = document.getElementById('el-ask-chips');
+    if (!chips) return;
+    chips.replaceChildren();
+    if (askState.messages.length || askState.busy) { chips.style.display = 'none'; return; }
+    chips.style.display = '';
+    for (const [label, prompt] of ASK_SUGGESTIONS) {
+      const chip = el('button', 'el-btn el-btn-sm el-ask-chip', label);
+      chip.title = prompt;
+      chip.addEventListener('click', () => sendAsk(prompt));
+      chips.append(chip);
+    }
+  }
+
   // ---------- 控制面板 UI ----------
 
   function buildPanel() {
@@ -2934,7 +3378,11 @@
     const subBtn = el('button', 'el-btn el-wide', '逐句字幕');
     subBtn.title = '開關字幕側欄（快捷鍵 U）';
     subBtn.addEventListener('click', () => toggleSidebar());
-    subRow.append(subBtn);
+    const askBtn = el('button', 'el-btn el-wide', 'AI 提問');
+    askBtn.id = 'el-ask-btn';
+    askBtn.title = '在字幕上點兩個單字圈出一段，丟進提問區問 AI（快捷鍵 H）';
+    askBtn.addEventListener('click', startAsk);
+    subRow.append(subBtn, askBtn);
 
     // 詞義列
     const glossRow = el('div', 'el-row');
@@ -3139,7 +3587,7 @@
       clearLoop(true);
       const video = getVideo();
       if (video) video.playbackRate = 1; // 還原原生速度，YouTube 速度選單恢復可用
-      for (const id of ['el-panel', 'el-sidebar', 'el-mini']) {
+      for (const id of ['el-panel', 'el-sidebar', 'el-mini', 'el-ask']) {
         const node = document.getElementById(id);
         if (node) node.remove();
       }
@@ -3392,7 +3840,8 @@
       case 'a': setLoopA(); break;
       case 'b': setLoopB(); break;
       case 'e': clearLoop(); break;
-      case 'g': startPick(); break;
+      case 'g': startPick('seg'); break;
+      case 'h': startAsk(); break;
       case 'u': toggleSidebar(); break;
       default: handled = false;
     }
@@ -3435,6 +3884,7 @@
       loadSegLoops();     // buildSidebar 會把清單畫出來，順序不能顛倒
       buildPanel();
       buildSidebar();
+      buildAskPanel();
       loadTracks();
       refreshTrackSelect();
       if (state.sidebarOpen) loadCues();
@@ -3444,6 +3894,8 @@
 
   function teardownPageState() {
     state.pick = null;
+    // 換影片＝換背景，舊對話留著只會讓模型拿上一部片的上下文回答
+    resetAsk();
     // 只清記憶體裡的；localStorage 那份是這部影片的資產，回來還要用
     state.segLoops = [];
     clearLoop(true);
@@ -3552,6 +4004,11 @@
     console.log('  每次按鍵都會印出一行。關閉：__echoloop.debugKeys(false)');
   }
 
-  // 除錯用
-  window.__echoloop = { state, loadCues, setSpeed, togglePanel, collapsePanel, setEnabled, debugKeys };
+  // 除錯用。readUsage / recordUsage / askContextBlock 一併掛出來給
+  // tools/test_ask.js 直接驅動 —— 帳目算錯與上下文漏送都不會報錯，只會默默
+  // 變貴或默默答歪，這種東西一定要有測試守著本體（而不是測一份複製品）。
+  window.__echoloop = {
+    state, loadCues, setSpeed, togglePanel, collapsePanel, setEnabled, debugKeys,
+    readUsage, recordUsage, askContextBlock, askState, PRICES, ASK_MODELS,
+  };
 })();

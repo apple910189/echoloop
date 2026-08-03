@@ -923,3 +923,245 @@
   padding-left: 0;    /* 手機版寬度本來就緊，不縮排 */
   font-size: 15px;
 }
+
+
+/* ---------- AI 提問視窗 ---------- */
+
+/* 獨立的浮動小視窗，不是塞進面板裡的一列：問答會愈長愈高，塞進面板會把
+   速度、循環那幾列擠到看不見，而那些是精聽時一直要按的。z-index 壓在
+   modal(3100) 之下、面板(3000) 之上 —— 它是使用者主動叫出來的工作區。 */
+.el-ask {
+  position: fixed;
+  left: 12px;
+  bottom: 12px;
+  z-index: 3010;
+  width: 360px;
+  height: 420px;
+  min-width: 260px;
+  min-height: 220px;
+  max-width: 100vw;
+  max-height: calc(100vh - 16px);
+  box-sizing: border-box;
+  background: rgba(18, 18, 18, 0.97);
+  color: #eee;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 8px;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.55);
+  font-family: "Roboto", "Noto Sans TC", sans-serif;
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;   /* resize 需要 overflow 不是 visible */
+  resize: both;
+}
+
+/* 原生 resize 角在深色背景幾乎看不見，畫一個看得到的（與字幕視窗同一套） */
+.el-ask::after {
+  content: '';
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 9px;
+  height: 9px;
+  border-right: 2px solid rgba(255, 255, 255, 0.4);
+  border-bottom: 2px solid rgba(255, 255, 255, 0.4);
+  pointer-events: none;
+}
+
+.el-ask-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  cursor: move;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.el-ask-title {
+  font-weight: 700;
+  font-size: 13px;
+  color: #3ea6ff;
+  white-space: nowrap;
+}
+
+.el-ask-model {
+  flex: 1;
+  min-width: 0;
+  background: #222;
+  color: #eee;
+  border: 1px solid #555;
+  border-radius: 4px;
+  font-size: 12px;
+  padding: 2px;
+}
+
+/* 整體花費：不搶戲，但一直看得到 —— 換模型的代價要當場算得出來 */
+.el-ask-cost {
+  font-size: 11px;
+  color: #999;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 所選內容列：藍色，與選段指示列同一個語彙（進行中的操作，不是警告） */
+.el-ask-ctx {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  background: rgba(62, 166, 255, 0.12);
+  border-bottom: 1px solid rgba(62, 166, 255, 0.3);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.el-ask-ctx-empty {
+  flex: 1;
+  min-width: 0;
+  color: #9ab;
+}
+
+.el-ask-ctx-time {
+  flex-shrink: 0;
+  color: #3ea6ff;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+/* 只給一行：這裡是「認出圈到什麼」，完整內容在 title 與剪貼簿裡 */
+.el-ask-ctx-text {
+  flex: 1;
+  min-width: 0;
+  color: #cfe8ff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.el-ask-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.el-ask-empty {
+  color: #777;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.el-ask-msg {
+  position: relative;
+  border-radius: 8px;
+  padding: 6px 9px;
+  line-height: 1.65;
+  max-width: 92%;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.el-ask-user {
+  align-self: flex-end;
+  background: rgba(62, 166, 255, 0.22);
+}
+
+.el-ask-assistant {
+  align-self: flex-start;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.el-ask-err {
+  background: rgba(255, 120, 120, 0.15);
+  color: #f0c0c0;
+}
+
+.el-ask-wait {
+  color: #888;
+}
+
+/* 複製鈕平常不佔視覺重量，滑過該則回答才亮起來 */
+.el-ask-copy {
+  margin-top: 4px;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+
+.el-ask-msg:hover .el-ask-copy,
+.el-ask-copy:focus {
+  opacity: 1;
+}
+
+.el-ask-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 0 10px 6px;
+  flex-shrink: 0;
+}
+
+.el-ask-form {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  padding: 8px 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  flex-shrink: 0;
+}
+
+.el-ask-input {
+  flex: 1;
+  min-width: 0;
+  resize: none;
+  background: #222;
+  color: #eee;
+  border: 1px solid #555;
+  border-radius: 4px;
+  padding: 5px 7px;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.el-ask-input:focus {
+  outline: none;
+  border-color: #3ea6ff;
+}
+
+.el-ask-send {
+  flex-shrink: 0;
+  min-width: 48px;
+}
+
+.el-ask-send:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* 手機版：貼在底部當 bottom sheet，不拖曳也不 resize */
+#el-ask.el-mobile {
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: auto;
+  height: 60vh;
+  border-radius: 12px 12px 0 0;
+  resize: none;
+}
+
+#el-ask.el-mobile .el-ask-header {
+  cursor: default;
+}
+
+#el-ask.el-mobile::after {
+  display: none;
+}
+
+#el-ask.el-mobile .el-ask-input {
+  font-size: 16px;   /* 小於 16px 時 iOS Safari 會自動放大整頁 */
+}

@@ -62,6 +62,37 @@ chrome.runtime.onStartup?.addListener(reinjectBridge);
 const API_URL = 'https://api.anthropic.com/v1/messages';
 const MODEL = 'claude-haiku-4-5';
 
+// ---------- AI 提問可以選的模型 ----------
+//
+// 詞義與翻譯是「整批、格式固定」的工作，用最便宜的 haiku 就夠；提問不一樣 ——
+// 使用者問的是「這句話在這部影片的語境下是什麼意思」，答得好不好差很多，
+// 所以這條路徑讓使用者自己挑。白名單擋掉亂傳的 model 字串（打錯會 404，
+// 而錯誤訊息看起來像金鑰問題，很難查）。
+//
+// effort 只有 Sonnet 5 / Opus 5 這一代支援，haiku-4-5 傳了會直接 400。
+// 兩者都預設開 adaptive thinking，配 effort low 是「想一下就好」的檔位 ——
+// 解釋一句台詞不需要深度推理，但完全不想又容易答得表面。
+const ASK_MODELS = {
+  'claude-haiku-4-5': { effort: null },
+  'claude-sonnet-5': { effort: 'low' },
+  'claude-opus-5': { effort: 'low' },
+};
+
+const ASK_MAX_TOKENS = 4000;   // 含 thinking；用不到的額度不計費，抓寬一點免得答到一半被截
+
+const ASK_SYSTEM =
+  '你是英語學習輔助工具，正在協助使用者看懂一部 YouTube 影片。' +
+  '使用者會框選字幕裡的一段內容並提問。規則：\n' +
+  '(1) 用台灣慣用的繁體中文回答。\n' +
+  '(2) **一定要依照影片的背景與上下文回答**，不要給脫離語境的字典式解釋。' +
+  '同一個字在不同影片可能完全不同意思，你手上有前後文，請用它。\n' +
+  '(3) 簡短。預設 3 句話以內講完；使用者要求細節時才展開。\n' +
+  '(4) 遇到俚語、雙關、文化梗、縮寫、專有名詞，直接說破它是什麼，' +
+  '不要只翻字面。必要時補一句「這是 X 圈子裡在講 Y」這種背景。\n' +
+  '(5) 不確定的地方就說不確定，不要編。自動字幕可能有辨識錯誤，' +
+  '若所選內容看起來是聽錯寫錯的，可以指出來並猜測原句。\n' +
+  '(6) 不要複述問題、不要加開場白、不要用「當然！」這類客套話。';
+
 // 兩條路徑共用的上限：詞義每個生字約 10 個 output tokens（一批 120 字），
 // 翻譯每句約 60（一批 25 句 → 4300）。抓寬一點以免長清單被截斷 ——
 // 截斷會讓 JSON 解析失敗，整批的錢就白花了。
@@ -225,11 +256,24 @@ async function getWordlist() {
   return wordlistCache;
 }
 
-// 詞義與翻譯共用同一條請求路徑 —— 錯誤處理（401 的真正原因、429 的 retry-after、
-// refusal、JSON 解析）只該有一份。
-async function callClaude({ system, schema, payload, maxTokens }) {
+// 詞義、翻譯、提問共用同一條請求路徑 —— 錯誤處理（401 的真正原因、429 的
+// retry-after、refusal、JSON 解析）只該有一份。
+//
+// 兩種回傳形態：給了 schema 就走 JSON 模式並解析出 items（詞義／翻譯），
+// 沒給就把純文字原封不動回傳（提問）。
+async function callClaude({ system, schema, payload, messages, maxTokens, model, effort }) {
   const key = await getKey();
   if (!key) return { ok: false, code: 'nokey' };
+
+  const body = {
+    model: model || MODEL,
+    max_tokens: maxTokens || MAX_TOKENS,
+    system,
+    messages: messages || [{ role: 'user', content: payload }],
+  };
+  // 保證回傳可解析的 JSON —— 省掉格式壞掉時的重試成本
+  if (schema) body.output_config = { format: { type: 'json_schema', schema } };
+  if (effort) body.output_config = Object.assign({}, body.output_config, { effort });
 
   let res;
   try {
@@ -244,14 +288,7 @@ async function callClaude({ system, schema, payload, maxTokens }) {
         // 同一把金鑰用 curl / urllib 可以、從這裡卻 401，原因就在這個 header。
         'anthropic-dangerous-direct-browser-access': 'true',
       },
-      body: JSON.stringify({
-        model: MODEL,
-        max_tokens: maxTokens || MAX_TOKENS,
-        system,
-        // 保證回傳可解析的 JSON —— 省掉格式壞掉時的重試成本
-        output_config: { format: { type: 'json_schema', schema } },
-        messages: [{ role: 'user', content: payload }],
-      }),
+      body: JSON.stringify(body),
     });
   } catch (e) {
     return { ok: false, code: 'net', error: String(e && e.message || e) };
@@ -285,6 +322,16 @@ async function callClaude({ system, schema, payload, maxTokens }) {
   }
   const text = (data.content || []).find(b => b.type === 'text')?.text;
   if (!text) return { ok: false, code: 'net', error: 'no text block' };
+
+  // 沒有 schema 就是純文字路徑（提問），不必解析
+  if (!schema) {
+    return {
+      ok: true,
+      text,
+      usage: data.usage || null,
+      truncated: data.stop_reason === 'max_tokens',
+    };
+  }
 
   let items;
   try {
@@ -334,6 +381,25 @@ function requestTranslate(items) {
     // 截斷會讓 JSON 解析失敗，整批的錢就白花了
     maxTokens: Math.min(MAX_TOKENS, 300 + items.length * 160),
     payload,
+  });
+}
+
+// ---------- AI 提問 ----------
+//
+// 與詞義／翻譯的差別：這裡沒有 schema（回純文字）、要帶多輪對話、而且模型可選。
+// 影片背景（標題、所選片段、前後字幕）由 content.js 組好放進 system，
+// 每一輪都重送 —— API 是無狀態的，而這段背景是整場對話成立的前提。
+function requestAsk({ model, context, messages }) {
+  const cfg = ASK_MODELS[model] || ASK_MODELS['claude-haiku-4-5'];
+  return callClaude({
+    model: ASK_MODELS[model] ? model : 'claude-haiku-4-5',
+    effort: cfg.effort,
+    maxTokens: ASK_MAX_TOKENS,
+    system: context ? `${ASK_SYSTEM}\n\n---\n\n${context}` : ASK_SYSTEM,
+    messages: messages.map(m => ({
+      role: m.role === 'assistant' ? 'assistant' : 'user',
+      content: String(m.text || '').slice(0, 4000),
+    })),
   });
 }
 
@@ -578,6 +644,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       return false;
     }
     requestTranslate(msg.items).then(sendResponse);
+    return true;
+  }
+
+  if (msg.type === 'ask') {
+    if (!Array.isArray(msg.messages) || !msg.messages.length) {
+      sendResponse({ ok: false, code: 'badreq' });
+      return false;
+    }
+    requestAsk(msg).then(sendResponse);
     return true;
   }
 
