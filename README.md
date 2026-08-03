@@ -58,6 +58,102 @@ Chrome MV3 extension，位於 `extension/`，content script 以 MAIN world 注�
 6. ✅ 滑鼠懸停查詞義、每句「譯」鈕整句翻譯（見下方「整句翻譯」）
 7. ✅ 選段循環：在字幕上點兩個單字圈出片段，可存多組（見下方「選段循環」）
 8. ✅ AI 提問：圈一段字幕丟進對話框問 AI，可選模型、顯示累計花費（見下方「AI 提問」）
+9. ✅ 帳號與雲端紀錄：提問留得住、可回頭翻，花費一筆一筆記（見下方「帳號與雲端紀錄」）
+
+### 帳號與雲端紀錄（2026-08-03，v0.22.0）
+
+原本所有資料都散在瀏覽器裡，而且各有各的壽命：提問問完就沒了（`askState.messages`
+是純記憶體）、設定與選段掛在 youtube.com 的 `localStorage`（清一次網站資料歸零）、
+詞義與翻譯有 `MAX_VIDEOS = 60` 的 LRU 上限（本來就是設計成會遺失的）、花費只有
+一組總計（推不出哪部影片、哪次提問花了多少）、桌機與 iPhone 互不相通。
+
+**先講一個沒有改的決定：不做網頁版取代外掛。** 上面「方案評估」當初以「速度只有
+0.25–2x 的檔位、字幕要後端代抓」否決 IFrame API。2026-08-03 重新檢視，那兩點其實
+是最輕的；真正擋路的是拿不到真正的 `<video>` 元素：
+
+- **A-B 循環會衝過頭**。現在是 rAF 每一幀直接讀 `currentTime` 比對後寫回；IFrame
+  只能輪詢 `getCurrentTime()`，而 `seekTo()` 要跨 origin 送 postMessage。每一圈都會
+  先播到下一句的開頭才被拉回來 —— 而反覆聽同一句正是這個工具存在的理由
+- **有些影片根本播不了**：關閉嵌入、年齡限制、地區限制的影片，IFrame 直接拒播
+- **字幕代抓不是架個 proxy 就好**：`timedtext` 帶 `credentials:'same-origin'` 能成功
+  正是因為它在 YouTube 頁面裡、有 session；後端沒有，而 YouTube 持續在收緊簽章參數
+- **快捷鍵會被吃掉**：焦點一進 iframe，`H` / `G` / 空白鍵就收不到
+- **沒有帳號脈絡就會有廣告**，插在精聽的循環中間
+
+所以外掛繼續當操作介面，雲端只存資料。
+
+**架構：Supabase（Postgres + Auth + RLS），但不做 LLM proxy。** 金鑰本來就在使用者
+自己的瀏覽器裡，`background.js` 直接打 Anthropic 那條路原封不動保留，`callClaude()`
+一行都沒改。伺服器只存紀錄、不轉發請求，省掉整套 proxy、伺服器端金鑰加密、
+per-user 額度與濫用防護；金鑰永遠不離開裝置。
+
+**也沒有裝 supabase-js。** MV3 禁止遠端程式碼，要用就得 vendoring 一包壓縮檔，而這個
+專案至今零依賴、零 build system。Auth 與 PostgREST 都是純 REST，`background.js` 本來
+就在用原生 `fetch`。
+
+**同步是 local-first + write-behind。** 讀永遠先讀 `chrome.storage.local`（一格都不能
+慢，也不能因為斷網或沒登入就不能用）；寫則本地照寫、另外排進佇列，service worker
+有機會就沖出去，失敗留著下次。佇列本身也放 `chrome.storage.local` —— 放記憶體就是
+「查了一整部影片的詞，關掉分頁就沒上傳」。
+
+**每張表的衝突策略不一樣，這是硬需求不是風格：**
+
+| 表 | 策略 | 為什麼 |
+|---|---|---|
+| `usage_events` | `ignore-duplicates` | 重送若變成第二筆，花費**直接翻倍** |
+| `ask_messages` | `ignore-duplicates` | 只增不改 |
+| `translations` / `gloss_*` | `ignore-duplicates` | 沿用本地 `transPut` 的「已有的優先」 |
+| `settings` / `loops` / `ask_sessions` | `merge-duplicates` | 真的要覆蓋 |
+
+所有只增不改的表都以用戶端產生的 `client_id` 當主鍵，配 `on conflict do nothing`，
+所以佇列重試永遠安全。
+
+**提問紀錄推在「答完之後」而不是「離開對話時」**：分頁被關、瀏覽器當掉、換影片，
+都不會讓剛剛那次問答消失。也因此「清除」只是收拾桌面，不再是刪除。花費掛在
+assistant 那一則而不是整場對話 —— 每一輪都整包重送，`in_tok` 隨對話變長而增加，
+那正是「愈問愈貴」看得見的地方。
+
+**寫測試的過程逼出三個並行 bug**，全都不會報錯、只會靜靜掉資料，記在這裡免得重犯：
+
+1. 沖佇列時把「過濾後的快照」整包寫回去，會蓋掉往返期間新排進來的項目
+   → 佇列的讀改寫全部過一道鎖，且只從**當下**的佇列移除確實處理掉的那些
+2. 移除時只認 id，會把「上傳途中又被改過一次」的新版本一起刪掉 → 加 `rev`，比對 `id+rev`
+3. 已經有一次沖在飛時直接共用它的結果，等於忽略它拍快照之後才排進來的東西
+   → 改成安排一次後續，最多一次
+
+**安全：**
+
+- 登入放在外掛的設定頁（`options.html`），不放 YouTube 頁面。`content.js` 跑在 MAIN
+  world，YouTube 上任何頁面腳本都讀得到它碰過的東西
+- `bridge.js` 是無差別轉送的，所以 SW 不開放「帶任意查詢字串讀資料庫」的端點，
+  只開放 `askHistory` / `askMessages` 兩個具名操作；`authState` 只回登入狀態與 email，
+  永遠不回 token
+- RLS 是唯一的單點失效，所以有兩層測試：`tools/test_rls.py` 在本機臨時 Postgres 上
+  驗 schema 邏輯（含跨帳號讀寫、冒名寫入），`tools/check_supabase.py` 驗**真專案**上
+  真的套用了。後者的關鍵是「未登入寫入」—— 讀取檢查在資料庫還空的時候完全沒有
+  鑑別力，寫入才驗得出來
+- `tools/sync_supabase.py` 會解開 JWT 擋下 `service_role` 金鑰。它繞過所有 RLS，
+  在後台就在 anon key 正下方，拿錯就等於把整個資料庫交給任何裝了外掛的人
+
+**沒登入 / 沒接雲端 / 斷網時，所有功能與以前完全一樣，只是不留紀錄。** iOS 的
+userscript 沒有 bridge、沒有 `chrome.storage`，整層自動關閉（本來也沒有 LLM 功能）。
+
+**設定方式：**
+
+```sh
+# .env 補上（Supabase 後台 → Project Settings → API，要 anon / public 那把）
+#   SUPABASE_URL=https://xxxxxxxxxxxx.supabase.co
+#   SUPABASE_ANON_KEY=eyJhbGci...
+python3 tools/sync_supabase.py     # → extension/data/supabase.json（gitignored）
+python3 tools/check_supabase.py    # 驗設定與資料隔離
+```
+
+帳號在 Supabase 後台 Authentication → Users → Add user 手建（記得勾 Auto Confirm
+User），並關掉註冊 —— 只給自己用時少一個入口比較安全。schema 在 `supabase/schema.sql`，
+貼進 SQL Editor 執行即可（冪等，可重跑）。
+
+**還沒做：** 詞義／翻譯／選段／設定的同步（Phase 2）、網頁 dashboard（Phase 3）、
+BYOK 與開放註冊（Phase 4，屬 major 版號）。
 
 ### AI 提問（2026-08-03）
 
@@ -620,6 +716,14 @@ python3 tools/release.py minor
 .tmp/           # 暫存與中間檔案（可隨時重新產生）
 extension/      # Chrome MV3 外掛（content.js 也是 userscript 的單一程式碼源）
 dist/           # 打包產物（echoloop.user.js，由 tools/build_userscript.py 產生）
+supabase/       # 雲端資料模型（schema.sql，貼進 Supabase 的 SQL Editor 執行）
 tools/          # 確定性執行的腳本
 workflows/      # 定義做什麼、怎麼做的 Markdown SOP
+```
+
+`extension/` 底下由 `.env` 產生、不進版控的兩個檔案：
+
+```
+data/dev-key.json     # Anthropic 金鑰（tools/sync_key.py）
+data/supabase.json    # Supabase URL 與 anon key（tools/sync_supabase.py）
 ```
