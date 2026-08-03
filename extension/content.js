@@ -2116,23 +2116,31 @@
     if (Object.keys(words).length) await videoCachePut(key, words);
   }
 
-  function handleGlossError(res) {
+  // 失敗的「後果」與失敗的「說法」分開：熔斷器、金鑰狀態、橋接狀態是全域的，
+  // 三條路徑（詞義、翻譯、提問）都要更新；但顯示什麼訊息各自不同 —— 提問失敗
+  // 時跳一句「詞義查詢失敗」只會讓人往錯的方向查。
+  function noteLlmFailure(res) {
     const code = res && res.code;
+    if (code === 'auth') glossState.disabled = true;
+    else if (code === 'rate') glossState.pausedUntil = Date.now() + (res.retryAfter || 30) * 1000;
+    else if (code === 'nokey') glossState.hasKey = false;
+    else if (code === 'notransport') glossState.hasBridge = false;
+    return code;
+  }
+
+  function handleGlossError(res) {
+    const code = noteLlmFailure(res);
     if (code === 'auth') {
-      glossState.disabled = true;
       // 顯示 API 回傳的實際原因（金鑰錯誤 / 額度不足 / 權限不足是不同的問題）
       const why = (res.error || '').slice(0, 120);
       setGlossStatus(`詞義：驗證失敗 (${res.status})${why ? ' — ' + why : ''}`);
       toast(`EchoLoop：API 驗證失敗 (${res.status})，詳情見面板與背景頁 console`);
     } else if (code === 'rate') {
-      glossState.pausedUntil = Date.now() + (res.retryAfter || 30) * 1000;
       setGlossStatus('詞義：暫停中（速率限制）');
       toast('EchoLoop：查詢過於頻繁，稍後自動重試');
     } else if (code === 'nokey') {
-      glossState.hasKey = false;
       setGlossStatus('詞義：需設定 API Key');
     } else if (code === 'notransport') {
-      glossState.hasBridge = false;
       setGlossStatus('詞義：本地詞表');
     } else {
       setGlossStatus('詞義：查詢失敗');
