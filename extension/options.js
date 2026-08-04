@@ -145,6 +145,33 @@
 
   $('pull').addEventListener('click', () => pull(false));
 
+  $('pushall').addEventListener('click', async () => {
+    $('pushall').disabled = true;
+    say('account-msg', '上傳中…（詞庫大的話要一會兒）');
+    let res = null;
+    try {
+      res = await chrome.runtime.sendMessage({ type: 'syncPushAll' });
+    } catch (e) {
+      res = { ok: false, error: String(e && e.message || e) };
+    }
+    $('pushall').disabled = false;
+
+    if (res && res.ok) {
+      const bits = [];
+      if (res.words) bits.push(`${res.words} 個跨影片詞義`);
+      if (res.videoWords) bits.push(`${res.videoWords} 個單片詞義`);
+      if (res.sents) bits.push(`${res.sents} 句譯文`);
+      say('account-msg', bits.length ? '已上傳 ' + bits.join('、') + '。'
+        : '這台裝置本來就沒有詞庫或譯文可以上傳。', 'ok');
+    } else {
+      // 中途失敗會回報已經送出多少 —— 重跑會接著做，不會重複計算
+      const done = res && (res.words || res.videoWords || res.sents)
+        ? `（已送出 ${res.words || 0}/${res.videoWords || 0}/${res.sents || 0}）` : '';
+      say('account-msg', '上傳失敗：' + ((res && (res.error || res.code)) || '未知原因')
+        + done + '\n再按一次會從沒送完的地方接著做。', 'err');
+    }
+  });
+
   $('signout').addEventListener('click', async () => {
     $('signout').disabled = true;
     await sb.signOut();

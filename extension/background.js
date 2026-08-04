@@ -1009,6 +1009,74 @@ function syncEnqueueAndFlush(items) {
 chrome.runtime.onStartup?.addListener(() => { syncFlush(); });
 chrome.runtime.onInstalled?.addListener(() => { syncFlush(); });
 
+// ---------- 把本地既有的整份推上去 ----------
+//
+// 同步是「往前看」的：cachePut 只在 API 真的回了新字時才觸發，而已經在本地
+// 快取裡的字不會再打 API —— 所以接上同步**之前**累積的整份詞庫，永遠不會
+// 自己上去。使用者看到的是「詞庫與譯文是空的」，而同步其實正常在跑。
+//
+// 這一支補的就是那一半。不走佇列（佇列上限 2000，一份成熟的詞庫遠超過），
+// 直接分批 POST；失敗就停在那裡並回報已經送出多少，重跑會接著做 ——
+// 所有表都是 ignore-duplicates，重送安全。
+const PUSH_CHUNK = 500;
+
+async function syncPushAll() {
+  const sb = supa();
+  if (!sb) return { ok: false, code: 'noconfig' };
+  const session = await sb.getSession();
+  if (!session || !session.user) return { ok: false, code: 'signedout' };
+  const uid = session.user.id;
+
+  const all = await chrome.storage.local.get(null);
+  const iso = new Date().toISOString();
+  const rows = { gloss_global: [], gloss_video: [], translations: [] };
+
+  for (const [k, val] of Object.entries(all)) {
+    if (!val || typeof val !== 'object') continue;
+    if (k.startsWith(CACHE_PREFIX) && val.g) {
+      rows.gloss_global.push({
+        user_id: uid, word: k.slice(CACHE_PREFIX.length),
+        gloss: val.g, v: val.v || 0, updated_at: iso,
+      });
+    } else if (k.startsWith(VIDEO_PREFIX) && val.words) {
+      const { video_id, lang } = splitVideoKey(k.slice(VIDEO_PREFIX.length));
+      for (const [word, gloss] of Object.entries(val.words)) {
+        if (gloss) {
+          rows.gloss_video.push({
+            user_id: uid, video_id, lang, word, gloss, v: val.v || 0, updated_at: iso,
+          });
+        }
+      }
+    } else if (k.startsWith(TRANS_PREFIX) && val.sents) {
+      const { video_id, lang } = splitVideoKey(k.slice(TRANS_PREFIX.length));
+      for (const [sent_hash, text] of Object.entries(val.sents)) {
+        if (text) {
+          rows.translations.push({ user_id: uid, video_id, lang, sent_hash, text, created_at: iso });
+        }
+      }
+    }
+  }
+
+  const sent = { words: 0, videoWords: 0, sents: 0 };
+  const label = { gloss_global: 'words', gloss_video: 'videoWords', translations: 'sents' };
+
+  for (const [table, list] of Object.entries(rows)) {
+    for (let i = 0; i < list.length; i += PUSH_CHUNK) {
+      const chunk = list.slice(i, i + PUSH_CHUNK);
+      const res = await sb.sbFetch(table, {
+        method: 'POST',
+        body: alignRows(chunk),
+        headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
+      });
+      if (!res.ok) {
+        return { ok: false, code: res.code, status: res.status, error: res.error, table, ...sent };
+      }
+      sent[label[table]] += chunk.length;
+    }
+  }
+  return { ok: true, ...sent };
+}
+
 // ---------- 從雲端回填 ----------
 //
 // 用途只有兩個：換一台新裝置，以及被 LRU 汰換掉的影片（本地只留 60 部，
@@ -1229,6 +1297,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
   if (msg.type === 'syncFlush') {
     syncFlush().then(sendResponse);
+    return true;
+  }
+
+  if (msg.type === 'syncPushAll') {
+    syncPushAll().then(sendResponse)
+      .catch(e => sendResponse({ ok: false, code: 'internal', error: String(e && e.message || e) }));
     return true;
   }
 

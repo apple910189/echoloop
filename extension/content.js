@@ -541,8 +541,44 @@
   //
   // 設定用 updated_at 後寫贏（設定沒有合併的語意，兩台機器不同就是要挑一個）；
   // 選段只補「本地完全沒有這部影片」的情況，理由同 saveSegLoops 的說明。
+  // 接上同步**之前**就存在的選段與設定，同樣不會自己上去 —— 它們只在「有變動」
+  // 時才推。所以第一次跑到這裡時整份推一次，之後靠旗標跳過。
+  const SEEDED_KEY = 'echoloop-cloud-seeded';
+
+  function seedLocalToCloud() {
+    if (glossState.hasBridge !== true) return;
+    try {
+      if (localStorage.getItem(SEEDED_KEY)) return;
+    } catch (e) { return; }
+
+    const items = [];
+    const all = readAllSegs();
+    for (const [vid, rec] of Object.entries(all)) {
+      for (const s of (rec.loops || [])) {
+        items.push({
+          id: `lp:${vid}:${s.id}`,
+          table: 'loops',
+          row: {
+            video_id: vid, client_id: String(s.id),
+            start_s: s.start, end_s: s.end, text: s.text || null,
+            created_at: new Date(rec.ts || Date.now()).toISOString(),
+          },
+        });
+      }
+    }
+    let data = null;
+    try { data = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null'); } catch (e) { /* ignore */ }
+    if (data) {
+      items.push({ id: 'settings', table: 'settings',
+                   row: { data, updated_at: new Date().toISOString() } });
+    }
+    if (items.length) cloudPush(items);
+    try { localStorage.setItem(SEEDED_KEY, '1'); } catch (e) { /* ignore */ }
+  }
+
   async function pullLocalState() {
     if (glossState.hasBridge !== true) return;
+    seedLocalToCloud();
     const res = await callBridge({ type: 'pulledState' }, CLOUD_TIMEOUT_MS);
     const pulled = res && res.ok && res.state;
     if (!pulled) return;

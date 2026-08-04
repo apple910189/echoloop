@@ -116,10 +116,16 @@
     <div class="row" style="margin-top:16px">
       <button id="signout">登出</button>
       <button id="flush">立即同步</button>
+      <button id="pushall">整份上傳</button>
       <button id="pull">從雲端還原</button>
     </div>
     <p class="note">
-      「從雲端還原」只補**本地完全沒有**的那些影片（新裝置、或被本地上限汰換掉的）。
+      <b>整份上傳</b>：把這台裝置**現有的**詞庫與譯文全部推上雲端。平常的同步只送
+      新查到的東西，所以接上雲端之前累積的那些不會自己上去 —— 第一次接上時按一下。
+      重複按是安全的（雲端已有的不會變成第二筆）。
+    </p>
+    <p class="note">
+      <b>從雲端還原</b>：只補**本地完全沒有**的那些影片（新裝置、或被本地上限汰換掉的）。
       已經有資料的影片一律不動 —— 否則你手動清掉的譯文會被救回來。
     </p>
     <div class="msg" id="account-msg"></div>
