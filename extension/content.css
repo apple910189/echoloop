@@ -1075,6 +1075,19 @@
   color: #888;
 }
 
+/* 「快取」標記：說明這則為什麼沒讓累計花費動，所以要一直看得見，
+   不像複製鈕那樣藏起來；但也不該比答案本身搶眼。 */
+.el-ask-cached {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 0 5px;
+  border: 1px solid #3a6a92;
+  border-radius: 3px;
+  color: #8fc4ea;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
 /* 複製鈕平常不佔視覺重量，滑過該則回答才亮起來 */
 .el-ask-copy {
   margin-top: 4px;

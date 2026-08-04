@@ -1029,6 +1029,7 @@
       state.cues = cues;
       renderCueList();
       loadTranslations();
+      loadAskCache();
     }
   }
 
@@ -1095,6 +1096,7 @@
       state.cues = capturedCache.cues;
       renderCueList();
       loadTranslations();
+      loadAskCache();
       prepareGlossary();
       return;
     }
@@ -1112,6 +1114,7 @@
     }
     renderCueList();
     loadTranslations();
+    loadAskCache();
     prepareGlossary();
   }
 
@@ -3126,6 +3129,7 @@
     // 一場對話在雲端的身分。圈新的一段＝新的一場，因為背景換了。
     sessionId: null,
     sessionSaved: false,   // session 那一列只推一次，訊息才是每輪推
+    pending: [],           // 快取命中、還沒推上雲端的那幾輪（見 sendAsk 與 saveAskTurn）
     view: 'chat',          // 'chat' | 'history'
     history: null,         // 歷史清單，null = 還沒載入
     historyMsgs: null,     // Map<sessionId, 訊息[]>，跟清單一起拿回來
@@ -3153,6 +3157,9 @@
     askState.seq++;
     askState.sessionId = null;
     askState.sessionSaved = false;
+    // 沒推上去的快取輪次跟著這場對話一起丟掉：它們代表的問答早就在紀錄裡，
+    // 留著只會在下一場對話裡冒出來，變成兩段不相干的內容黏在同一個 session
+    askState.pending = [];
     askState.view = 'chat';
     renderAsk();
   }
@@ -3166,6 +3173,7 @@
     // 換一段就是換一場對話。舊那場已經在雲端了，不必在這裡存檔。
     askState.sessionId = null;
     askState.sessionSaved = false;
+    askState.pending = [];       // 理由同 resetAsk
     askState.view = 'chat';
     toggleAsk(true);
     renderAsk();
@@ -3201,6 +3209,64 @@
     return lines.join('\n');
   }
 
+  // ---------- 提問快取 ----------
+  //
+  // 這一節推翻了 README 原本寫的「提問不值得快取」。當時的理由是「問題每次都
+  // 不一樣，命中率趨近於零」—— 那對手打的問題成立，但字幕列的「問」鈕送的是
+  // **固定問句 ＋ 固定背景**：同一句點第二次，送出去的位元組一模一樣，答案也
+  // 只會是同一段話。付第二次錢買不到任何新東西。
+  //
+  // 鍵是整包請求的雜湊，不是「這一列字幕」：模型、影片標題、前後 4 句、整串
+  // 對話全都進去。任何一項不同就是另一個請求 —— 換模型會重問（那正是想要的
+  // 行為：換 Opus 就是想聽聽它怎麼說），改了字幕軌也會，因為背景真的變了。
+  //
+  // 副作用是手打的追問也一併有了快取。那不是勉強接受，是同一條規則的自然結果：
+  // 同樣的東西送出去兩次，第二次不該再付錢。
+  const ASK_CACHE_VERSION = 1;   // background.js 的 ASK_SYSTEM 或送出內容改變時遞增
+
+  const askCacheState = {
+    vkey: '',            // 目前對應的「影片|字幕軌」，換了就清空
+    map: new Map(),      // 請求雜湊 → 回答
+  };
+
+  function askCacheKey(model, context, messages) {
+    return sentHash([
+      `v${ASK_CACHE_VERSION}`,
+      model,
+      context,
+      ...messages.map(m => `${m.role}\t${m.text}`),
+    ].join('\n'));
+  }
+
+  // 換影片或換字幕軌時換一批。跟 loadTranslations 同時呼叫，理由也一樣：
+  // 點下去的當下不該再等一次 storage 往返，否則連點兩下就會付兩次錢。
+  async function loadAskCache() {
+    const vkey = videoCacheKey();
+    if (askCacheState.vkey !== vkey) {
+      askCacheState.vkey = vkey;
+      askCacheState.map.clear();
+    }
+    if (!(await probeBridge()) || cacheBackend() !== 'ext') return;
+    const res = await callBridge({ type: 'askCacheGet', key: vkey }, CACHE_TIMEOUT_MS);
+    if (!res || !res.ok || !res.entry || !res.entry.answers) return;
+    if (videoCacheKey() !== vkey) return;   // 期間又換了影片
+    for (const [h, a] of Object.entries(res.entry.answers)) askCacheState.map.set(h, a);
+  }
+
+  function askCachePut(h, answer) {
+    if (!h || !answer) return;
+    const vkey = videoCacheKey();
+    // loadAskCache 還沒跑過（或剛換影片、還沒跑完）時，map 可能還掛在上一部影片
+    // 身上。不對齊就寫進去的話，上一部影片的快取會多出一則不屬於它的答案。
+    if (askCacheState.vkey !== vkey) {
+      askCacheState.vkey = vkey;
+      askCacheState.map.clear();
+    }
+    askCacheState.map.set(h, answer);
+    if (cacheBackend() !== 'ext') return;
+    callBridge({ type: 'askCachePut', key: vkey, answers: { [h]: answer } }, CACHE_TIMEOUT_MS);
+  }
+
   async function sendAsk(text) {
     const question = (text || '').trim();
     if (!question || askState.busy) return;
@@ -3215,6 +3281,37 @@
     askState.busy = true;
     renderAsk();
 
+    // 砍掉最舊的那幾則要在算快取鍵「之前」做：鍵是整包送出去的東西的雜湊，
+    // 而真正送出去的是砍過的版本。順序顛倒的話，對話長到超過上限之後每一次
+    // 的鍵都跟寫進去的那把對不上，快取從那一刻起永遠不再命中。
+    //
+    // 每一輪都整包重送（API 是無狀態的），所以太長的對話會愈問愈貴。
+    if (askState.messages.length > ASK_MAX_TURNS) {
+      askState.messages = askState.messages.slice(-ASK_MAX_TURNS);
+    }
+
+    // 快取要在探測橋接「之前」查：命中就完全不需要橋接，也不該被每日上限擋下來
+    // —— 那個上限管的是花錢，而這一次不花錢。
+    const ckey = askCacheKey(state.askModel, askContextBlock(), askState.messages);
+    const cached = askCacheState.map.get(ckey);
+    if (cached) {
+      askState.busy = false;
+      askState.messages.push({ role: 'assistant', text: cached, cached: true });
+      // 沒打 API 就沒有新的問答發生，所以不推雲端 —— 那一則早就在紀錄裡了。
+      // 但使用者若接著追問，這一輪會連同追問一起整包送出去、也一起付錢，
+      // 那時它就該出現在紀錄裡，否則雲端會留下一場沒頭沒尾、只有追問的對話。
+      askState.pending.push({
+        question,
+        answer: cached,
+        askedAt,
+        // 快取命中是瞬間的，問與答會落在同一毫秒，而 `order by created_at`
+        // 在時間相同時順序未定義 —— 差 1ms 只為了讓答案永遠排在問題後面。
+        answeredAt: new Date(Date.parse(askedAt) + 1).toISOString(),
+      });
+      renderAsk();
+      return;
+    }
+
     // 一定要先探測再判斷。glossState.hasBridge 初始是 null（＝還沒探測過），
     // 而 llmBlockReason 把 null 當成「沒有 bridge」—— 少了這一步，關掉「詞義」
     // 的人第一次提問就會被擋下並收到「此環境不支援查詢」，而橋接其實好好的。
@@ -3227,10 +3324,6 @@
       askState.messages.push({ role: 'assistant', text: `（${blocked}）`, error: true });
       renderAsk();
       return;
-    }
-    // 每一輪都整包重送（API 是無狀態的），所以太長的對話會愈問愈貴 —— 砍掉最舊的
-    if (askState.messages.length > ASK_MAX_TURNS) {
-      askState.messages = askState.messages.slice(-ASK_MAX_TURNS);
     }
 
     const res = await callBridge({
@@ -3267,6 +3360,8 @@
       error: !answer,
     });
     renderAsk();
+    // 空回覆不進快取：那是個壞掉的結果，存起來只會讓「再問一次」也拿到空的
+    if (answer) askCachePut(ckey, answer);
     saveAskTurn(question, answer, res.usage, askedAt);
   }
 
@@ -3285,6 +3380,9 @@
     const now = new Date();
     const track = state.tracks[state.trackIndex];
     const ctx = askState.ctx;
+    // 這場對話真正開始的時刻。前面若有快取命中的輪次，開場是那一則而不是這一則
+    // —— 用這一則的話，session 的 created_at 會晚於它自己的第一則訊息。
+    const startedAt = (askState.pending[0] && askState.pending[0].askedAt) || askedAt;
 
     if (!askState.sessionSaved) {
       askState.sessionSaved = true;
@@ -3300,7 +3398,7 @@
           ctx_start: ctx ? ctx.start : null,
           ctx_end: ctx ? ctx.end : null,
           model: state.askModel,
-          created_at: askedAt || now.toISOString(),
+          created_at: startedAt || now.toISOString(),
           updated_at: now.toISOString(),
         },
       });
@@ -3321,6 +3419,15 @@
         }, extra || {}),
       };
     };
+
+    // 快取命中的那幾輪要補在前面。它們沒花錢（所以 model / token / cost 都不填），
+    // 但**確實**被送進了這一次的請求裡 —— 使用者付的這筆錢包含它們，紀錄裡少了
+    // 它們，追問就會變成一句沒有前文的話。
+    for (const p of askState.pending) {
+      items.push(mk('user', p.question, p.askedAt));
+      items.push(mk('assistant', p.answer, p.answeredAt));
+    }
+    askState.pending = [];
 
     // 問句用送出當下的時間，回答用現在 —— 兩者本來就差了幾秒。
     // 若都用同一個時間，讀回來的排序會不確定（見 sendAsk 裡的說明）。
@@ -3782,6 +3889,13 @@
     for (const m of askState.messages) {
       const row = el('div', `el-ask-msg el-ask-${m.role}${m.error ? ' el-ask-err' : ''}`);
       row.append(el('div', 'el-ask-text', m.text));
+      // 標出「這則沒花錢」。少了它，使用者只會看到累計花費沒動，然後懷疑
+      // 計費壞了 —— 而真正發生的事是這則答案根本沒去打 API。
+      if (m.cached) {
+        const tag = el('span', 'el-ask-cached', '快取');
+        tag.title = '這個問題連同影片背景先前問過，直接讀回上次的答案，沒有再打 API';
+        row.append(tag);
+      }
       if (m.role === 'assistant' && !m.error) {
         const copy = el('button', 'el-btn el-btn-sm el-btn-quiet el-ask-copy', '複製');
         copy.addEventListener('click', () => copyText(m.text, '已複製回答'));
@@ -4509,6 +4623,7 @@
   // 變貴或默默答歪，這種東西一定要有測試守著本體（而不是測一份複製品）。
   window.__echoloop = {
     state, loadCues, setSpeed, togglePanel, collapsePanel, setEnabled, debugKeys,
-    readUsage, recordUsage, askContextBlock, askState, askCue, PRICES, ASK_MODELS,
+    readUsage, recordUsage, askContextBlock, askState, askCue,
+    loadAskCache, askCacheState, PRICES, ASK_MODELS,
   };
 })();

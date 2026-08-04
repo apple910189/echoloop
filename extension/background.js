@@ -429,6 +429,8 @@ function requestAsk({ model, context, messages }) {
 //   vidIndex          → [key, …]                  依最近使用排序，超量時汰換最舊的
 //   tr:<id>|<lang>    → { sents: {hash:譯文}, ts } 單片整句翻譯（使用者點過的那些句子）
 //   trIndex           → [key, …]                  同上，翻譯自己的汰換佇列
+//   ask:<id>|<lang>   → { answers: {hash:回答}, ts } 單片提問回答（見下方「提問快取」）
+//   askIndex          → [key, …]                  同上，提問自己的汰換佇列
 //
 // 多義字（mean / run / right）之所以不能進全域層：它們的意思會隨影片改變，
 // 存進去就會在別部影片給出錯的語境義。但同一部影片裡語境不變，所以放進單片層
@@ -438,6 +440,8 @@ const VIDEO_PREFIX = 'vid:';
 const VIDEO_INDEX_KEY = 'vidIndex';
 const TRANS_PREFIX = 'tr:';
 const TRANS_INDEX_KEY = 'trIndex';
+const ASK_PREFIX = 'ask:';
+const ASK_INDEX_KEY = 'askIndex';
 const MAX_VIDEOS = 60;      // 一部影片約 10KB，60 部遠低於 local 的 10MB 上限
 
 function newer(a, b) {
@@ -628,6 +632,37 @@ async function transPut(key, sents) {
       table: 'translations',
       row: { video_id, lang, sent_hash, text, created_at: iso },
     })));
+  return Object.keys(merged).length;
+}
+
+// ---------- 提問快取 ----------
+//
+// 鍵是「整包送出去的東西」的雜湊（模型＋影片背景＋整串對話，見 content.js 的
+// askCacheKey），所以命中就代表「這個請求上次送出去過，答案在這裡」。字幕列的
+// 「問」鈕送的是固定問句、固定背景，同一句點第二次必定命中。
+//
+// 與翻譯的兩點不同：
+//
+// 1. **不排進同步佇列。** 回答已經以 ask_messages 的形式在雲端了（content.js
+//    的 saveAskTurn），再存一份只是同一段文字的第二份副本。也因此被 LRU 汰換
+//    掉之後不會像 transGet 那樣從雲端補回來 —— schema 沒有以雜湊建索引，
+//    要補得掃完整部影片的訊息再重算一次雜湊，不值得。
+// 2. **併入而非覆蓋**，理由同翻譯：同一部影片問過的其他句子不能被洗掉。
+async function askCacheGet(key) {
+  const k = ASK_PREFIX + key;
+  const got = await chrome.storage.local.get(k);
+  const entry = got[k];
+  if (!entry || !entry.answers) return null;
+  touchLru(ASK_INDEX_KEY, k);
+  return entry;
+}
+
+async function askCachePut(key, answers) {
+  const k = ASK_PREFIX + key;
+  const got = await chrome.storage.local.get(k);
+  const merged = Object.assign({}, got[k]?.answers || {}, answers);
+  await chrome.storage.local.set({ [k]: { answers: merged, ts: Date.now() } });
+  await touchLru(ASK_INDEX_KEY, k);
   return Object.keys(merged).length;
 }
 
@@ -1383,6 +1418,18 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === 'transDel') {
     if (typeof msg.key !== 'string') { sendResponse({ ok: false, code: 'badreq' }); return false; }
     transDel(msg.key).then(n => sendResponse({ ok: true, count: n })).catch(e => sendResponse(fail(e)));
+    return true;
+  }
+
+  if (msg.type === 'askCacheGet') {
+    if (typeof msg.key !== 'string') { sendResponse({ ok: false, code: 'badreq' }); return false; }
+    askCacheGet(msg.key).then(entry => sendResponse({ ok: true, entry })).catch(e => sendResponse(fail(e)));
+    return true;
+  }
+
+  if (msg.type === 'askCachePut') {
+    if (typeof msg.key !== 'string' || !msg.answers) { sendResponse({ ok: false, code: 'badreq' }); return false; }
+    askCachePut(msg.key, msg.answers).then(n => sendResponse({ ok: true, count: n })).catch(e => sendResponse(fail(e)));
     return true;
   }
 
