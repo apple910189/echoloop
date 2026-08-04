@@ -103,7 +103,7 @@ per-user 額度與濫用防護；金鑰永遠不離開裝置。
 |---|---|---|
 | `usage_events` | `ignore-duplicates` | 重送若變成第二筆，花費**直接翻倍** |
 | `ask_messages` | `ignore-duplicates` | 只增不改 |
-| `translations` / `gloss_*` | `ignore-duplicates` | 沿用本地 `transPut` 的「已有的優先」 |
+| `translations` / `gloss_*` / `ask_answers` | `ignore-duplicates` | 沿用本地 `transPut` 的「已有的優先」 |
 | `settings` / `loops` / `ask_sessions` | `merge-duplicates` | 真的要覆蓋 |
 
 所有只增不改的表都以用戶端產生的 `client_id` 當主鍵，配 `on conflict do nothing`，
@@ -169,7 +169,8 @@ User），並關掉註冊 —— 只給自己用時少一個入口比較安全�
 
 ### 詞義／翻譯／選段／設定的同步（2026-08-03，v0.26.0）
 
-寫入端接在 `background.js` 既有的 put 函式上（`cachePut` / `videoPut` / `transPut`），
+寫入端接在 `background.js` 既有的 put 函式上（`cachePut` / `videoPut` / `transPut` /
+`askCachePut`），
 選段與設定則在 `content.js` 那側 —— 它們住在 youtube.com 的 `localStorage`，
 service worker 碰不到。**讀路徑一行都沒動**：查詞、翻譯、開面板永遠只讀本地。
 
@@ -314,9 +315,19 @@ python3 tools/dashboard.py
   計費壞了 —— 而真正發生的事是這則答案根本沒去打 API
 - **存在 `chrome.storage.local`**（`ask:<videoId>|<lang>`，自己一條 LRU 佇列，
   上限同樣 60 部影片），與詞義／翻譯分開排隊 —— 它們是分開計費的三筆錢
-- **不排進同步佇列**：回答已經以 `ask_messages` 的形式在雲端了，再存一份只是同一
-  段文字的第二份副本。代價是被 LRU 汰換掉不會像翻譯那樣自己補回來，所以**匯出檔
-  是它唯一的備援**（`cacheExport` 的 `ask` 欄，v0.30.0 起）
+- **和詞義／翻譯走完全一樣的同步規則**（v0.31.0 起）：排進同步佇列 → `ask_answers`
+  表、被 LRU 汰換掉時 `restoreFromCloud` 自己補回來、`syncPull` 回填、「整份上傳」
+  一起送。匯出檔照樣帶著它（`cacheExport` 的 `ask` 欄）
+
+  v0.30.0 時這一層**不上雲**，理由是「回答已經以 `ask_messages` 的形式在雲端了，
+  再存一份只是同一段文字的第二份副本」。那個理由講的是資料重複，但代價是使用者
+  要面對三條規則不同的快取：換一台電腦，詞義和譯文都在，只有問過的答案要重付。
+  省下的那份重複（一則約 1KB）遠不值這個不一致 —— 所以改成一致，重複就重複。
+
+  `ask_answers` 是獨立的表而不是在 `ask_messages` 上加 `req_hash`：那兩者是不同的
+  東西，一個是對話的逐則紀錄（有順序、有花費、要能全文搜尋），一個是「付過錢的
+  結果」的鍵值存放處。靠 `ask_messages` 當快取還得 join 回 `ask_sessions` 才知道
+  是哪部影片，而 schema 的前提 1 正是「寧可冗餘也不要每次讀寫多一個子查詢」
 - **命中時不推雲端**（沒打 API 就沒有新的問答發生），但使用者若接著追問，那一輪
   會連同快取的問答一起整包送出去、也一起付錢，這時才把前面那一輪補推上去 ——
   否則雲端會留下一場沒頭沒尾、只有追問的對話
@@ -335,15 +346,16 @@ python3 tools/dashboard.py
 
 還是會重複付費的情況，以及為什麼接受：
 
-- **另一台裝置**：提問快取不上雲，換一台電腦問同一句要重付。詞義與翻譯不會
-  （它們有 `restoreFromCloud`）
-- **超過 60 部影片被 LRU 汰換**、清掉擴充功能資料、重裝：只有匯出檔救得回來
+- **沒登入**：同步整層不動作，快取只在這台機器上
 - **API 出錯或回空字串**：不進快取，下次會重問 —— 存一個壞掉的結果只會讓
   「再問一次」也拿到壞的
 
-每則回答重問一次的代價：Sonnet 5 約 1200 in／300 out ≈ **$0.008**。100 則約 $0.8。
-要讓它跨裝置的話得在 `ask_messages` 加一欄請求雜湊並建索引，現在的 schema
-查不到「哪一則對應這個請求」。
+換裝置與 LRU 汰換在 v0.31.0 之後都由雲端接住了（跟詞義／翻譯同一套）。
+若真的落到要重問，每則的代價是 Sonnet 5 約 1200 in／300 out ≈ **$0.008**。
+
+**升級注意**：`ask_answers` 是新表，要到 Supabase SQL Editor 重跑一次
+`supabase/schema.sql`（冪等）。沒重跑的話其他東西照舊同步，只有回答那一層拿不到
+—— `syncPull` / 整份上傳都刻意**不因此整趟失敗**，設定頁會提示去重跑。
 
 這四種走法由 `node tools/test_ask.js` 的第五段守著，用真正的 `background.js`
 當後端，數 `fetch` 收到幾次 body。
