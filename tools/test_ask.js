@@ -26,6 +26,7 @@ const bgSrc = fs.readFileSync(__dirname + '/../extension/background.js', 'utf8')
 const sent = [];      // 每一次打到 API 的 body
 const extStore = new Map();   // 假的 chrome.storage.local（提問快取住在這裡）
 let listener = null;
+let fetchGate = null;         // 見 fakeFetch
 
 const chrome = {
   action: { onClicked: { addListener() {} } },
@@ -64,6 +65,9 @@ const fakeFetch = async (url, opts) => {
   }
   const body = JSON.parse(opts.body);
   sent.push(body);
+  // 設成 promise 就能把某一次回覆卡在半路，用來測「答案回來時使用者已經走開了」。
+  // 靠數 tick 猜時機是不可靠的：快取載入、探測橋接各要幾個 tick，改一行就會漂掉。
+  if (fetchGate) await fetchGate;
   return {
     ok: true,
     status: 200,
@@ -315,6 +319,13 @@ const askMsg = (model) => ({
 
   el.state.trackIndex = 0;
   el.state.tracks = [{ languageCode: 'en', name: 'English', kind: '' }];
+  // 第三段留了一次還在路上的請求（它刻意不等回覆，用來驗 busy）。先讓它收尾，
+  // 再把它順手寫進去的那筆快取清掉，這一段才是從零開始數。
+  await settle();
+  for (const k of [...extStore.keys()]) if (k.startsWith('ask:')) extStore.delete(k);
+  el.askCacheState.map.clear();
+  el.askCacheState.vkey = '';
+  el.askCacheState.loading = null;
   await el.loadAskCache();
 
   let n0 = sent.length;
@@ -362,6 +373,73 @@ const askMsg = (model) => ({
   el.askCue(1);
   await settle();
   check('換一句會重新問', sent.length === n0 + 1, sent.length - n0);
+
+  // ---------- 第五段：重複點「問」的每一種走法 ----------
+  //
+  // 快取只擋得住「已經問完、答案在手上」的那一次。真正會重複付錢的是**還沒答完**
+  // 的那幾種：連點兩下、答案回來前換去問別句。它們都不會報錯，只會多一筆帳。
+
+  console.log('');
+  console.log('AI 提問：還沒答完就再點一次');
+
+  // 第二下要落在「第一次已經送出去、還沒回來」的那段時間裡 —— 那才是真的連點。
+  // 兩下寫在一起（中間沒有 await）測不到東西：第一次還沒走到送出請求就被
+  // seq 判斷擋掉了，看起來也是一次呼叫，但擋住它的不是忙碌檢查。
+  let hold;
+  fetchGate = new Promise((r) => { hold = r; });
+  n0 = sent.length;
+  el.askCue(3);
+  await settle();          // 第一次卡在回覆上，使用者看到的是「思考中…」
+  el.askCue(3);            // 以為沒反應，又點一次
+  await settle();
+  check('連點兩下只送一次請求', sent.length === n0 + 1, sent.length - n0);
+  hold();
+  fetchGate = null;
+  await settle();
+
+  // 答案回來時使用者已經跑去問別句 —— 錢在 API 回來的那一刻就花掉了，
+  // 跟他還在不在那場對話無關。從帳上消失的花費比帳上多一筆更難查。
+  const cuesUsed = el.state.cues.length;
+  el.state.cues = el.state.cues.concat([{ start: 8, end: 10, text: 'line four is fresh' }]);
+  const usage0 = el.readUsage();
+  let release;
+  fetchGate = new Promise((r) => { release = r; });
+  n0 = sent.length;
+  el.askCue(cuesUsed);
+  await settle();          // 請求已經送出去，卡在回覆
+  check('丟掉的那次仍然打了 API（前提）', sent.length === n0 + 1, sent.length - n0);
+  // 使用者又選了別段。這兩行就是 setAskContext 做的事（清 busy、換 seq）——
+  // 真實路徑一定是成對的，只動 seq 會留下一個永遠卡住的 busy，那是測試自己造的假象
+  el.askState.busy = false;
+  el.askState.seq++;
+  release();
+  fetchGate = null;
+  await settle();
+  check('丟掉的那次仍然記進累計花費', el.readUsage().calls === usage0.calls + 1,
+    [usage0.calls, el.readUsage().calls]);
+
+  n0 = sent.length;
+  el.askCue(cuesUsed);
+  await settle();
+  check('丟掉的那次仍然進了快取（再問同一句不用再付）', sent.length === n0, sent.length - n0);
+
+  // 開影片就馬上點「問」：快取還在從 storage 載入的路上。等不到它就等於沒有快取。
+  el.askCacheState.map.clear();
+  el.askCacheState.vkey = '';
+  el.askCacheState.loading = null;
+  n0 = sent.length;
+  el.askCue(cuesUsed);     // 不先 await loadAskCache
+  await settle();
+  check('快取還沒載完就點，也不會重問', sent.length === n0, sent.length - n0);
+
+  // 另一個分頁在看同一部影片時問過了。記憶體那份是開影片當下的快照，不會知道
+  // 這件事 —— 所以在確定要花錢之前要再讀一次 storage。一次本機讀取換掉一次
+  // API 呼叫，這筆交易怎麼算都划算。
+  el.askCacheState.map.clear();          // 只清記憶體，storage 那份留著（＝別的分頁寫的）
+  n0 = sent.length;
+  el.askCue(cuesUsed);
+  await settle();
+  check('別的分頁問過的，這裡也不再問一次', sent.length === n0, sent.length - n0);
 
   console.log('');
   console.log(failed ? `${failed} 項失敗` : '全部通過');
