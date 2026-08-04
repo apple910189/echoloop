@@ -549,6 +549,17 @@ async function restoreFromCloud(kind, key) {
       console.info(`[EchoLoop] 從雲端補回 ${video_id} 的 ${Object.keys(words).length} 個詞義`);
       return { words, v };
     }
+    if (kind === 'ask') {
+      const res = await sb.sbFetch(`ask_answers?select=req_hash,answer&${where}&limit=2000`);
+      if (!res.ok || !(res.data || []).length) return null;
+      const answers = {};
+      for (const r of res.data) answers[r.req_hash] = r.answer;
+      const k = ASK_PREFIX + key;
+      await chrome.storage.local.set({ [k]: { answers, ts: Date.now() } });
+      await touchLru(ASK_INDEX_KEY, k);
+      console.info(`[EchoLoop] 從雲端補回 ${video_id} 的 ${Object.keys(answers).length} 則回答`);
+      return { answers };
+    }
     const res = await sb.sbFetch(`translations?select=sent_hash,text&${where}&limit=5000`);
     if (!res.ok || !(res.data || []).length) return null;
     const sents = {};
@@ -641,28 +652,39 @@ async function transPut(key, sents) {
 // askCacheKey），所以命中就代表「這個請求上次送出去過，答案在這裡」。字幕列的
 // 「問」鈕送的是固定問句、固定背景，同一句點第二次必定命中。
 //
-// 與翻譯的兩點不同：
+// 這一層跟翻譯長得一模一樣，那是刻意的：併入而非覆蓋（同一部影片問過的其他句子
+// 不能被洗掉）、自己一條 LRU 佇列、排進同步佇列、被汰換掉再從雲端補回來。
 //
-// 1. **不排進同步佇列。** 回答已經以 ask_messages 的形式在雲端了（content.js
-//    的 saveAskTurn），再存一份只是同一段文字的第二份副本。也因此被 LRU 汰換
-//    掉之後不會像 transGet 那樣從雲端補回來 —— schema 沒有以雜湊建索引，
-//    要補得掃完整部影片的訊息再重算一次雜湊，不值得。
-// 2. **併入而非覆蓋**，理由同翻譯：同一部影片問過的其他句子不能被洗掉。
+// 曾經只有這一層不上雲，理由是「回答已經以 ask_messages 的形式在那裡了」。那個
+// 理由講的是資料重複，但代價是使用者要面對三條規則不同的快取：換一台電腦，詞義
+// 和譯文都在，只有問過的答案要重付。省下的那份重複（一則約 1KB）遠不值這個不一致。
 async function askCacheGet(key) {
   const k = ASK_PREFIX + key;
   const got = await chrome.storage.local.get(k);
   const entry = got[k];
-  if (!entry || !entry.answers) return null;
+  // 被汰換掉的回答重看時自己補回來，理由同 videoGet
+  if (!entry || !entry.answers) return await restoreFromCloud('ask', key);
   touchLru(ASK_INDEX_KEY, k);
   return entry;
 }
 
-async function askCachePut(key, answers) {
+async function askCachePut(key, answers, model) {
   const k = ASK_PREFIX + key;
   const got = await chrome.storage.local.get(k);
   const merged = Object.assign({}, got[k]?.answers || {}, answers);
-  await chrome.storage.local.set({ [k]: { answers: merged, ts: Date.now() } });
+  const ts = Date.now();
+  await chrome.storage.local.set({ [k]: { answers: merged, ts } });
   await touchLru(ASK_INDEX_KEY, k);
+
+  const { video_id, lang } = splitVideoKey(key);
+  const iso = new Date(ts).toISOString();
+  await syncEnqueueAndFlush(Object.entries(answers)
+    .filter(([, answer]) => answer)
+    .map(([req_hash, answer]) => ({
+      id: `ask:${key}:${req_hash}`,
+      table: 'ask_answers',
+      row: { video_id, lang, req_hash, answer, model: model || null, created_at: iso },
+    })));
   return Object.keys(merged).length;
 }
 
@@ -832,6 +854,7 @@ const SYNC_TABLES = {
   gloss_global: 'ignore',
   gloss_video: 'ignore',
   translations: 'ignore',
+  ask_answers: 'ignore',
   loops: 'merge',
   settings: 'merge',
 };
@@ -1086,7 +1109,7 @@ async function syncPushAll() {
 
   const all = await chrome.storage.local.get(null);
   const iso = new Date().toISOString();
-  const rows = { gloss_global: [], gloss_video: [], translations: [] };
+  const rows = { gloss_global: [], gloss_video: [], translations: [], ask_answers: [] };
 
   for (const [k, val] of Object.entries(all)) {
     if (!val || typeof val !== 'object') continue;
@@ -1111,11 +1134,22 @@ async function syncPushAll() {
           rows.translations.push({ user_id: uid, video_id, lang, sent_hash, text, created_at: iso });
         }
       }
+    } else if (k.startsWith(ASK_PREFIX) && val.answers) {
+      // 本地存的是 hash → 回答，沒有留當初用的模型。這裡補不回來，所以 model
+      // 是 null —— 那一欄本來就只是給人看的，不參與比對（見 schema.sql）。
+      const { video_id, lang } = splitVideoKey(k.slice(ASK_PREFIX.length));
+      for (const [req_hash, answer] of Object.entries(val.answers)) {
+        if (answer) {
+          rows.ask_answers.push({ user_id: uid, video_id, lang, req_hash, answer,
+            model: null, created_at: iso });
+        }
+      }
     }
   }
 
-  const sent = { words: 0, videoWords: 0, sents: 0 };
-  const label = { gloss_global: 'words', gloss_video: 'videoWords', translations: 'sents' };
+  const sent = { words: 0, videoWords: 0, sents: 0, answers: 0 };
+  const label = { gloss_global: 'words', gloss_video: 'videoWords', translations: 'sents',
+                  ask_answers: 'answers' };
 
   for (const [table, list] of Object.entries(rows)) {
     for (let i = 0; i < list.length; i += PUSH_CHUNK) {
@@ -1126,6 +1160,12 @@ async function syncPushAll() {
         headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
       });
       if (!res.ok) {
+        // ask_answers 是後來才加的表，還沒重跑 schema.sql 的人這裡會 404。
+        // 那不該讓已經送上去的詞庫與譯文被回報成失敗（理由同 syncPull）。
+        if (table === 'ask_answers') {
+          sent.askErr = res.code || (res.status ? `http${res.status}` : 'unknown');
+          break;
+        }
         return { ok: false, code: res.code, status: res.status, error: res.error, table, ...sent };
       }
       sent[label[table]] += chunk.length;
@@ -1155,7 +1195,8 @@ async function syncPull() {
   if (!session) return { ok: false, code: 'signedout' };
 
   const stats = { words: 0, videos: 0, videoWords: 0, transVideos: 0, sents: 0,
-                  videosSkipped: 0, transSkipped: 0 };
+                  askVideos: 0, answers: 0,
+                  videosSkipped: 0, transSkipped: 0, askSkipped: 0 };
 
   // ---- 全域詞義：逐字合併，本地已有的不覆蓋 ----
   const gg = await sb.sbFetch(`gloss_global?select=word,gloss,v&limit=${PULL_LIMIT}`);
@@ -1223,6 +1264,37 @@ async function syncPull() {
     freeTrans -= 1;
     stats.transVideos += 1;
     stats.sents += Object.keys(sents).length;
+  }
+
+  // ---- 提問回答：同上，但失敗不中止整趟 ----
+  //
+  // ask_answers 是後來才加的表，而 schema 是使用者自己貼進 Supabase SQL Editor
+  // 執行的 —— 還沒重跑的人這裡會拿到 404。上面兩段照舊中止（那些表從第一天就在，
+  // 失敗代表真的出事了），但不能讓一張新表把「詞義和譯文都還原得回來」也一起擋掉。
+  // 錯誤記在 askErr 裡由設定頁顯示，不是安靜吞掉。
+  const aa = await sb.sbFetch('ask_answers?select=video_id,lang,req_hash,answer'
+    + `&order=created_at.desc&limit=${PULL_LIMIT}`);
+  if (!aa.ok) {
+    stats.askErr = aa.code || (aa.status ? `http${aa.status}` : 'unknown');
+  } else {
+    const askByVideo = new Map();
+    for (const r of (aa.data || [])) {
+      const key = `${r.video_id}|${r.lang || ''}`;
+      if (!askByVideo.has(key)) askByVideo.set(key, {});
+      askByVideo.get(key)[r.req_hash] = r.answer;
+    }
+    let freeAsk = MAX_VIDEOS - await lruLength(ASK_INDEX_KEY);
+    for (const [key, answers] of askByVideo) {
+      if (freeAsk <= 0) { stats.askSkipped += 1; continue; }
+      const k = ASK_PREFIX + key;
+      const got = await chrome.storage.local.get(k);
+      if (got[k] && got[k].answers && Object.keys(got[k].answers).length) continue;
+      await chrome.storage.local.set({ [k]: { answers, ts: Date.now() } });
+      await touchLru(ASK_INDEX_KEY, k);
+      freeAsk -= 1;
+      stats.askVideos += 1;
+      stats.answers += Object.keys(answers).length;
+    }
   }
 
   // ---- 設定與選段：存在中繼區，等 content.js 來拿 ----
@@ -1451,7 +1523,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
   if (msg.type === 'askCachePut') {
     if (typeof msg.key !== 'string' || !msg.answers) { sendResponse({ ok: false, code: 'badreq' }); return false; }
-    askCachePut(msg.key, msg.answers).then(n => sendResponse({ ok: true, count: n })).catch(e => sendResponse(fail(e)));
+    askCachePut(msg.key, msg.answers, msg.model).then(n => sendResponse({ ok: true, count: n })).catch(e => sendResponse(fail(e)));
     return true;
   }
 

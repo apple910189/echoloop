@@ -3285,12 +3285,15 @@
   // vkey 要由呼叫端指定，不能在這裡取當下的：答案可能是使用者換了影片之後才回來的，
   // 那則回答屬於**送出時**的那部影片。取當下的會把它記到新影片名下，變成一筆永遠
   // 不會命中、又佔著新影片額度的垃圾。
-  function askCachePut(h, answer, vkey) {
+  function askCachePut(h, answer, vkey, model) {
     if (!h || !answer || !vkey) return;
     // 記憶體那份只在還停在同一部影片時才更新；否則交給下次 loadAskCache 讀回來
     if (askCacheState.vkey === vkey) askCacheState.map.set(h, answer);
     if (cacheBackend() !== 'ext') return;
-    callBridge({ type: 'askCachePut', key: vkey, answers: { [h]: answer } }, CACHE_TIMEOUT_MS);
+    // model 只是給人看的（雲端那一列少了它就只剩 hash → 文字，出事查不出是誰答的）；
+    // 比對走的是 h，模型已經在裡面了
+    callBridge({ type: 'askCachePut', key: vkey, answers: { [h]: answer }, model },
+      CACHE_TIMEOUT_MS);
   }
 
   async function sendAsk(text) {
@@ -3378,7 +3381,7 @@
       recordUsage(res.usage, state.askModel, { feature: 'ask' });
       const got = (res.text || '').trim();
       // 空回覆不進快取：那是個壞掉的結果，存起來只會讓「再問一次」也拿到空的
-      if (got) askCachePut(ckey, got, vkey);
+      if (got) askCachePut(ckey, got, vkey, state.askModel);
     }
 
     // 期間換了影片、按了清除、或又選了別段 —— 這個答案已經不屬於現在這場對話。

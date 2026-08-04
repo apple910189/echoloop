@@ -120,6 +120,32 @@ create table if not exists translations (
   primary key (user_id, video_id, lang, sent_hash)
 );
 
+-- ---------------------------------------------------------------- 提問快取
+--
+-- req_hash 是 content.js 的 askCacheKey()：整包送出去的東西的雜湊（快取版本＋
+-- 模型＋影片背景＋整串對話）。命中就代表「這個請求送出去過，答案在這裡」。
+--
+-- **為什麼不是重用 ask_messages。** 回答的文字確實在那裡了，這張表等於存第二份。
+-- 但那兩者是不同的東西：ask_messages 是一場對話的逐則紀錄（有順序、有 token
+-- 與花費、要能全文搜尋），這張是「付過錢的結果」的鍵值存放處。要靠 ask_messages
+-- 當快取，得在上面加 req_hash 與索引，再 join 回 ask_sessions 才知道是哪部影片
+-- —— 而 schema 的前提 1 正是「寧可冗餘也不要每次讀寫多一個子查詢」。
+-- 一則回答約 1KB，重複的代價遠小於讓這條路徑跟 gloss/translations 長得不一樣。
+--
+-- model 這一欄不參與比對（它已經在 req_hash 裡）。留著是為了讓這一列自己說得出
+-- 話：少了它就只是 hash → text，出事時沒人查得出這筆是哪個模型答的。
+
+create table if not exists ask_answers (
+  user_id      uuid not null references auth.users(id) on delete cascade,
+  video_id     text not null,
+  lang         text not null default '',
+  req_hash     text not null,
+  answer       text not null,
+  model        text,
+  created_at   timestamptz not null default now(),
+  primary key (user_id, video_id, lang, req_hash)
+);
+
 -- ---------------------------------------------------------------- 選段循環
 
 create table if not exists loops (
@@ -181,6 +207,7 @@ alter table usage_events  enable row level security;
 alter table gloss_global  enable row level security;
 alter table gloss_video   enable row level security;
 alter table translations  enable row level security;
+alter table ask_answers   enable row level security;
 alter table loops         enable row level security;
 alter table settings      enable row level security;
 
@@ -189,7 +216,7 @@ declare t text;
 begin
   foreach t in array array[
     'ask_sessions', 'ask_messages', 'usage_events', 'gloss_global',
-    'gloss_video', 'translations', 'loops', 'settings'
+    'gloss_video', 'translations', 'ask_answers', 'loops', 'settings'
   ] loop
     execute format('drop policy if exists own_rows on %I', t);
     execute format($f$
