@@ -2627,21 +2627,39 @@
     pickWord(Number(row.dataset.index), Number(span.dataset.p), span.textContent);
   }
 
+  // 字與字之間的那一格空白、句號後面那半格都不在 .el-w 裡，但點在那裡顯然還是
+  // 在點句子。左右各探 4px，碰得到同一列的字就算數 —— 少了這一步，稍微偏一點點
+  // 到字縫上就會跳播，而那正是使用者最容易點到的地方。
+  function nearWordSpan(row, e) {
+    for (const dx of [-4, 4]) {
+      const node = document.elementFromPoint(e.clientX + dx, e.clientY);
+      const w = node && node.closest ? node.closest('.el-w') : null;
+      if (w && row.contains(w)) return true;
+    }
+    return false;
+  }
+
   // 非選段時點字幕列順便複製：壓在單字上就複製那個字，壓在空白處（時間欄、
   // 句子右邊的留白、換行後那半列）就複製整句，壓在譯文那一列就複製譯文。
   //
-  // 跳播照舊。點句跳播是這個清單本來的用途，複製是疊上去的，不是拿來換掉它的。
+  // 回傳 true 表示「這一下是衝著文字來的」，呼叫端就不要跳播。壓在字上通常是
+  // 想把那個字撈出來看，不是想聽；跳播會把影片扯走，還得再拉回來。想聽就點
+  // 同一列的空白處 —— 時間欄、句尾右邊的留白都算。
   function copyOnCueClick(e, row, cue) {
-    // 使用者自己拉了一段文字要複製時，別搶他的剪貼簿
+    // 使用者自己拉了一段文字要複製時，別搶他的剪貼簿，也別跳播
     const sel = window.getSelection();
-    if (sel && !sel.isCollapsed && sel.toString().trim()) return;
+    if (sel && !sel.isCollapsed && sel.toString().trim()) return true;
 
     const trans = e.target.closest && e.target.closest('.el-cue-trans');
-    if (trans) { copyText(trans.textContent, '已複製譯文'); return; }
+    if (trans) { copyText(trans.textContent, '已複製譯文'); return true; }
 
     const span = wordSpanAt(row, e);
-    if (span) copyText(span.textContent, `已複製「${span.textContent}」`);
-    else copyText(cue.text, '已複製整句');
+    if (span) {
+      copyText(span.textContent, `已複製「${span.textContent}」`);
+      return true;
+    }
+    copyText(cue.text, '已複製整句');
+    return nearWordSpan(row, e);   // 夾在字縫裡也算點在句子上，不跳播
   }
 
   function updatePickUI() {
@@ -3018,7 +3036,7 @@
 
       row.append(askBtn, trBtn, time, text);
       row.addEventListener('click', (e) => {
-        copyOnCueClick(e, row, cue);
+        if (copyOnCueClick(e, row, cue)) return;   // 點在字上：只複製，不跳播
         const video = getVideo();
         if (!video) return;
         video.currentTime = cue.start;
