@@ -3237,6 +3237,7 @@
   const askCacheState = {
     vkey: '',            // 目前對應的「影片|字幕軌」，換了就清空
     map: new Map(),      // 請求雜湊 → 回答
+    loading: null,       // 正在從 storage 載入的 promise，載完就一直是它
   };
 
   function askCacheKey(model, context, messages) {
@@ -3248,31 +3249,46 @@
     ].join('\n'));
   }
 
-  // 換影片或換字幕軌時換一批。跟 loadTranslations 同時呼叫，理由也一樣：
-  // 點下去的當下不該再等一次 storage 往返，否則連點兩下就會付兩次錢。
-  async function loadAskCache() {
+  // 換影片或換字幕軌時換一批。跟 loadTranslations 同時呼叫，讓常見情況下點「問」
+  // 的當下快取已經在記憶體裡。
+  //
+  // 但**不能只靠**那次呼叫：它要等 probeBridge（service worker 可能在睡，最久
+  // 16 秒）再等一次 storage 往返，而使用者完全可以在那之前就點下去。所以把
+  // promise 記下來，sendAsk 查快取前先等它 —— 少了這一步，「開影片就馬上問」
+  // 會整個繞過快取，症狀只有帳單看得出來。
+  function loadAskCache() {
     const vkey = videoCacheKey();
     if (askCacheState.vkey !== vkey) {
       askCacheState.vkey = vkey;
       askCacheState.map.clear();
+      askCacheState.loading = null;
     }
-    if (!(await probeBridge()) || cacheBackend() !== 'ext') return;
-    const res = await callBridge({ type: 'askCacheGet', key: vkey }, CACHE_TIMEOUT_MS);
-    if (!res || !res.ok || !res.entry || !res.entry.answers) return;
-    if (videoCacheKey() !== vkey) return;   // 期間又換了影片
-    for (const [h, a] of Object.entries(res.entry.answers)) askCacheState.map.set(h, a);
+    if (askCacheState.loading) return askCacheState.loading;
+
+    let ok = false;
+    askCacheState.loading = (async () => {
+      if (!(await probeBridge()) || cacheBackend() !== 'ext') return;
+      const res = await callBridge({ type: 'askCacheGet', key: vkey }, CACHE_TIMEOUT_MS);
+      if (!res || !res.ok) return;
+      if (videoCacheKey() !== vkey) return;   // 期間又換了影片
+      const answers = (res.entry && res.entry.answers) || {};
+      for (const [h, a] of Object.entries(answers)) askCacheState.map.set(h, a);
+      ok = true;    // 這部影片沒有任何回答也算載入成功，不必再問一次
+    })().catch(() => {}).then(() => {
+      // 沒載成功（沒橋接、逾時）就把旗標放掉，下一次點「問」會重試。
+      // 留著的話這部影片的快取整場都不會再被讀進來。
+      if (!ok) askCacheState.loading = null;
+    });
+    return askCacheState.loading;
   }
 
-  function askCachePut(h, answer) {
-    if (!h || !answer) return;
-    const vkey = videoCacheKey();
-    // loadAskCache 還沒跑過（或剛換影片、還沒跑完）時，map 可能還掛在上一部影片
-    // 身上。不對齊就寫進去的話，上一部影片的快取會多出一則不屬於它的答案。
-    if (askCacheState.vkey !== vkey) {
-      askCacheState.vkey = vkey;
-      askCacheState.map.clear();
-    }
-    askCacheState.map.set(h, answer);
+  // vkey 要由呼叫端指定，不能在這裡取當下的：答案可能是使用者換了影片之後才回來的，
+  // 那則回答屬於**送出時**的那部影片。取當下的會把它記到新影片名下，變成一筆永遠
+  // 不會命中、又佔著新影片額度的垃圾。
+  function askCachePut(h, answer, vkey) {
+    if (!h || !answer || !vkey) return;
+    // 記憶體那份只在還停在同一部影片時才更新；否則交給下次 loadAskCache 讀回來
+    if (askCacheState.vkey === vkey) askCacheState.map.set(h, answer);
     if (cacheBackend() !== 'ext') return;
     callBridge({ type: 'askCachePut', key: vkey, answers: { [h]: answer } }, CACHE_TIMEOUT_MS);
   }
@@ -3303,7 +3319,18 @@
     // 快取要在探測橋接「之前」查：命中就完全不需要橋接，也不該被每日上限擋下來
     // —— 那個上限管的是花錢，而這一次不花錢。
     const ckey = askCacheKey(state.askModel, askContextBlock(), askState.messages);
-    const cached = askCacheState.map.get(ckey);
+    await loadAskCache();          // 開影片就馬上問時，這一份還在路上（見 loadAskCache）
+    if (seq !== askState.seq) return;
+    let cached = askCacheState.map.get(ckey);
+    if (!cached) {
+      // 記憶體那份是開影片當下讀的快照，之後別的分頁在同一部影片問過什麼，它並
+      // 不知道。所以在「確定要花錢」之前再讀一次 storage —— 一次本機讀取換掉
+      // 一次 API 呼叫，這筆交易怎麼算都划算，而快取也只有在這一刻才需要是最新的。
+      askCacheState.loading = null;
+      await loadAskCache();
+      if (seq !== askState.seq) return;
+      cached = askCacheState.map.get(ckey);
+    }
     if (cached) {
       askState.busy = false;
       askState.messages.push({ role: 'assistant', text: cached, cached: true });
@@ -3343,10 +3370,23 @@
       messages: askState.messages,
     }, 120000);
 
-    // 期間換了影片、按了清除、或又選了別段 —— 這個答案已經不屬於現在這場對話
+    // 錢在 API 回覆的那一刻就已經花掉了，跟使用者還在不在這場對話無關。所以記帳
+    // 與寫快取要做在「這個答案還算不算數」之前 —— 放在之後的話，換影片、又選了
+    // 別段、或連點兩下所付掉的那幾次會從累計花費裡整個消失（帳上少一筆比多一筆
+    // 難查得多），而且下次問同樣的東西還得再付一次。
+    if (res && res.ok) {
+      recordUsage(res.usage, state.askModel, { feature: 'ask' });
+      const got = (res.text || '').trim();
+      // 空回覆不進快取：那是個壞掉的結果，存起來只會讓「再問一次」也拿到空的
+      if (got) askCachePut(ckey, got, vkey);
+    }
+
+    // 期間換了影片、按了清除、或又選了別段 —— 這個答案已經不屬於現在這場對話。
+    // 但只要這場對話還是我們的（seq 沒變），忙碌旗標就得清掉，否則「問」鈕會
+    // 因為 askCue 的忙碌檢查而永遠按不下去。
+    if (seq === askState.seq) askState.busy = false;
     if (seq !== askState.seq || videoCacheKey() !== vkey) return;
 
-    askState.busy = false;
     if (!res || !res.ok) {
       const code = noteLlmFailure(res);
       // 把原因寫進對話裡而不是只跳一則 toast：問答視窗才是使用者正在看的地方，
@@ -3362,7 +3402,6 @@
       renderAsk();
       return;
     }
-    recordUsage(res.usage, state.askModel, { feature: 'ask' });
     const answer = (res.text || '').trim();
     askState.messages.push({
       role: 'assistant',
@@ -3370,8 +3409,6 @@
       error: !answer,
     });
     renderAsk();
-    // 空回覆不進快取：那是個壞掉的結果，存起來只會讓「再問一次」也拿到空的
-    if (answer) askCachePut(ckey, answer);
     saveAskTurn(question, answer, res.usage, askedAt);
   }
 
@@ -3479,6 +3516,11 @@
   function askCue(index) {
     const cue = state.cues[index];
     if (!cue) return;
+    // 上一個問題還在等回覆時不要重來。sendAsk 自己有忙碌檢查，但擋不到這裡 ——
+    // setAskContext 會先把 busy 清掉。少了這一道，連點兩下＝兩次請求都送出去、
+    // 兩次都付錢，而先到的那個答案還會因為 seq 對不上被丟掉：使用者只看到一個
+    // 答案，帳單上卻是兩筆。一鍵提問之後這件事太容易發生了。
+    if (askState.busy) { toast('EchoLoop：上一個問題還在等回覆'); return; }
     setAskContext({ text: cue.text, start: cue.start, end: cue.end, ci: index, cj: index });
     sendAsk(ASK_EXPLAIN);
   }
