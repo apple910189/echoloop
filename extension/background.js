@@ -503,15 +503,67 @@ async function touchLru(indexKey, key) {
   await chrome.storage.local.set({ [indexKey]: next.slice(0, MAX_VIDEOS) });
 }
 
+async function lruLength(indexKey) {
+  const stored = await chrome.storage.local.get(indexKey);
+  return Array.isArray(stored[indexKey]) ? stored[indexKey].length : 0;
+}
+
 function touchVideo(key) {
   return touchLru(VIDEO_INDEX_KEY, key);
+}
+
+// 本地沒有這一部時，去雲端要它回來。
+//
+// 這是「只留最近 60 部」這個上限的解藥：被汰換掉的影片重看時會自己補回來，
+// 使用者感覺不到上限存在。沒有這一段的話，重看一部舊影片就得把整批詞義
+// 重新查一次 —— 那是已經付過的錢。
+//
+// 只在**本地沒有**時才走這條，所以命中的路徑一格都沒有變慢；而未命中的
+// 替代方案是打 API 付錢，跟它比起來一次雲端查詢便宜得多。
+// 沒設定、沒登入、斷網一律安靜地回 null，呼叫端照舊走 API。
+async function restoreFromCloud(kind, key) {
+  const sb = supa();
+  if (!sb) return null;
+  const conf = await sb.loadConfig();
+  if (!conf) return null;
+  const session = await sb.getSession();
+  if (!session) return null;
+
+  const { video_id, lang } = splitVideoKey(key);
+  const where = `video_id=eq.${encodeURIComponent(video_id)}`
+              + `&lang=eq.${encodeURIComponent(lang)}`;
+  try {
+    if (kind === 'gloss') {
+      const res = await sb.sbFetch(`gloss_video?select=word,gloss,v&${where}&limit=2000`);
+      if (!res.ok || !(res.data || []).length) return null;
+      const words = {};
+      let v = 0;
+      for (const r of res.data) { words[r.word] = r.gloss; v = Math.max(v, r.v || 0); }
+      const k = VIDEO_PREFIX + key;
+      await chrome.storage.local.set({ [k]: { words, v, ts: Date.now() } });
+      await touchVideo(k);
+      console.info(`[EchoLoop] 從雲端補回 ${video_id} 的 ${Object.keys(words).length} 個詞義`);
+      return { words, v };
+    }
+    const res = await sb.sbFetch(`translations?select=sent_hash,text&${where}&limit=5000`);
+    if (!res.ok || !(res.data || []).length) return null;
+    const sents = {};
+    for (const r of res.data) sents[r.sent_hash] = r.text;
+    const k = TRANS_PREFIX + key;
+    await chrome.storage.local.set({ [k]: { sents, ts: Date.now() } });
+    await touchLru(TRANS_INDEX_KEY, k);
+    console.info(`[EchoLoop] 從雲端補回 ${video_id} 的 ${Object.keys(sents).length} 句譯文`);
+    return { sents };
+  } catch (e) {
+    return null;   // 雲端這條路失敗就當沒有，照舊走 API
+  }
 }
 
 async function videoGet(key) {
   const k = VIDEO_PREFIX + key;
   const got = await chrome.storage.local.get(k);
   const entry = got[k];
-  if (!entry || !entry.words) return null;
+  if (!entry || !entry.words) return await restoreFromCloud('gloss', key);
   touchVideo(k);
   return entry;
 }
@@ -551,7 +603,8 @@ async function transGet(key) {
   const k = TRANS_PREFIX + key;
   const got = await chrome.storage.local.get(k);
   const entry = got[k];
-  if (!entry || !entry.sents) return null;
+  // 被汰換掉的譯文重看時自己補回來，理由同 videoGet
+  if (!entry || !entry.sents) return await restoreFromCloud('trans', key);
   touchLru(TRANS_INDEX_KEY, k);
   return entry;
 }
@@ -976,7 +1029,8 @@ async function syncPull() {
   const session = await sb.getSession();
   if (!session) return { ok: false, code: 'signedout' };
 
-  const stats = { words: 0, videos: 0, videoWords: 0, transVideos: 0, sents: 0 };
+  const stats = { words: 0, videos: 0, videoWords: 0, transVideos: 0, sents: 0,
+                  videosSkipped: 0, transSkipped: 0 };
 
   // ---- 全域詞義：逐字合併，本地已有的不覆蓋 ----
   const gg = await sb.sbFetch(`gloss_global?select=word,gloss,v&limit=${PULL_LIMIT}`);
@@ -1007,12 +1061,18 @@ async function syncPull() {
     if (!byVideo.has(key)) byVideo.set(key, { words: {}, v: r.v || 0 });
     byVideo.get(key).words[r.word] = r.gloss;
   }
+  // 回填**不能把本地既有的擠掉**。LRU 只有 60 格，而伺服器可能有幾百部；
+  // 一路 touchLru 下去會把使用者正在看的那部推出佇列然後刪掉 —— 那些字是
+  // 已經付過錢的，刪掉下次滑過去又要再付一次。所以只填空位，填滿就停。
+  let freeVideos = MAX_VIDEOS - await lruLength(VIDEO_INDEX_KEY);
   for (const [key, rec] of byVideo) {
+    if (freeVideos <= 0) { stats.videosSkipped += 1; continue; }
     const k = VIDEO_PREFIX + key;
     const got = await chrome.storage.local.get(k);
     if (got[k] && got[k].words && Object.keys(got[k].words).length) continue;   // 有就跳過
     await chrome.storage.local.set({ [k]: { words: rec.words, v: rec.v, ts: Date.now() } });
     await touchVideo(k);
+    freeVideos -= 1;
     stats.videos += 1;
     stats.videoWords += Object.keys(rec.words).length;
   }
@@ -1027,12 +1087,15 @@ async function syncPull() {
     if (!transByVideo.has(key)) transByVideo.set(key, {});
     transByVideo.get(key)[r.sent_hash] = r.text;
   }
+  let freeTrans = MAX_VIDEOS - await lruLength(TRANS_INDEX_KEY);
   for (const [key, sents] of transByVideo) {
+    if (freeTrans <= 0) { stats.transSkipped += 1; continue; }
     const k = TRANS_PREFIX + key;
     const got = await chrome.storage.local.get(k);
     if (got[k] && got[k].sents && Object.keys(got[k].sents).length) continue;
     await chrome.storage.local.set({ [k]: { sents, ts: Date.now() } });
     await touchLru(TRANS_INDEX_KEY, k);
+    freeTrans -= 1;
     stats.transVideos += 1;
     stats.sents += Object.keys(sents).length;
   }
