@@ -776,6 +776,88 @@ const session = (over = {}) => Object.assign({
           JSON.stringify(r));
   }
 
+  console.log('\n回填不能把本地既有的擠掉（LRU 只有 60 格，伺服器可能有幾百部）');
+  {
+    const bg = makeBg();
+    // 使用者正在看的那一部，已經查了一堆字
+    bg.route([ok204('/rest/v1/gloss_video')]);
+    await bg.send({ type: 'videoPut', key: 'WATCHING|en', v: 3,
+                    words: { hello: '哈囉', world: '世界' } });
+
+    const cloud = [];
+    for (let i = 0; i < 100; i++) {
+      cloud.push({ video_id: 'other' + i, lang: 'en', word: 'w' + i, gloss: 'g' + i, v: 3 });
+    }
+    bg.route([
+      { match: '/rest/v1/gloss_video', status: 200, body: cloud },
+      { match: '/rest/v1/gloss_global', status: 200, body: [] },
+      { match: '/rest/v1/translations', status: 200, body: [] },
+      { match: '/rest/v1/settings', status: 200, body: [] },
+      { match: '/rest/v1/loops', status: 200, body: [] },
+    ]);
+    const r = await bg.send({ type: 'syncPull' });
+
+    // 那些字是已經付過錢的，被回填擠掉的話下次滑過去又要再付一次
+    check('正在看的那部沒有被擠掉', bg.store.has('vid:WATCHING|en'),
+          '竟然被刪了');
+    check('只填到滿為止', r.videos === 59, `補了 ${r.videos} 部`);
+    check('沒空位的有回報', r.videosSkipped === 41, `略過 ${r.videosSkipped} 部`);
+    check('LRU 佇列沒有超過上限', (bg.store.get('vidIndex') || []).length === 60,
+          String((bg.store.get('vidIndex') || []).length));
+  }
+
+  console.log('\n被汰換掉的影片，重看時自己從雲端補回來');
+  {
+    // 這是「只留最近 60 部」這個上限的解藥 —— 沒有它，重看一部舊影片就得
+    // 把整批詞義重查一次，而那是已經付過的錢。
+    const bg = makeBg();
+    bg.route([
+      { match: '/rest/v1/gloss_video', status: 200, body: [
+        { word: 'ephemeral', gloss: '短暫的', v: 3 },
+        { word: 'liminal', gloss: '過渡的', v: 3 },
+      ] },
+      { match: '/rest/v1/translations', status: 200, body: [
+        { sent_hash: 'h1', text: '雲端補回來的譯文' },
+      ] },
+    ]);
+    const got = await bg.send({ type: 'videoGet', key: 'OLD|en' });
+    check('本地沒有時去雲端要', got.ok && got.entry && got.entry.words.ephemeral === '短暫的',
+          JSON.stringify(got));
+    check('補回來的也寫進本地（下次不用再問雲端）',
+          bg.store.has('vid:OLD|en'), '沒有寫進本地');
+
+    const tr = await bg.send({ type: 'transGet', key: 'OLD|en' });
+    check('譯文同一套', tr.ok && tr.entry && tr.entry.sents.h1 === '雲端補回來的譯文',
+          JSON.stringify(tr));
+
+    const url = bg.calls.find(c => c.url.includes('gloss_video') && c.url.includes('OLD')).url;
+    check('只要這一部，不是整批拉下來',
+          /video_id=eq\.OLD/.test(url) && /lang=eq\.en/.test(url), url);
+  }
+  {
+    const bg = makeBg();
+    bg.route([ok204('/rest/v1/gloss_video')]);
+    await bg.send({ type: 'videoPut', key: 'HAVE|en', v: 3, words: { a: '甲' } });
+    const before = bg.calls.length;
+    const got = await bg.send({ type: 'videoGet', key: 'HAVE|en' });
+    check('本地有就完全不碰網路', bg.calls.length === before && got.entry.words.a === '甲',
+          `多打了 ${bg.calls.length - before} 次`);
+  }
+  {
+    const bg = makeBg({ signedIn: false });
+    bg.route([]);
+    const got = await bg.send({ type: 'videoGet', key: 'OLD|en' });
+    check('未登入時安靜地回 null（呼叫端照舊走 API）',
+          got.ok === true && got.entry === null, JSON.stringify(got));
+  }
+  {
+    const bg = makeBg();
+    bg.route([{ match: '/rest/v1/', reply: async () => { throw new Error('offline'); } }]);
+    const got = await bg.send({ type: 'videoGet', key: 'OLD|en' });
+    check('斷網時也是安靜地回 null，不噴例外',
+          got.ok === true && got.entry === null, JSON.stringify(got));
+  }
+
   console.log('\n未登入時讀取端點不會噴例外');
   {
     const bg = makeBg({ signedIn: false });
