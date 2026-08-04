@@ -151,6 +151,20 @@ details.tableview summary { color: var(--muted); font-size: 12px; cursor: pointe
 .msg.err { color: var(--series-2); }
 .msg mark { background: color-mix(in srgb, var(--series-2) 32%, transparent); color: inherit; border-radius: 3px; }
 
+/* ── 分頁 ── */
+.tabs { display: flex; gap: 6px; margin-bottom: 16px; flex-wrap: wrap; }
+.tabs button { padding: 6px 14px; font-size: 13px; }
+
+/* ── 譯文／選段：依影片收合 ── */
+.vid-group { border: 1px solid var(--border); border-radius: 10px; margin-bottom: 8px; background: var(--surface-1); }
+.vid-head { display: flex; align-items: baseline; gap: 10px; padding: 10px 12px; cursor: pointer; font-size: 13px; }
+.vid-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vid-count { flex: none; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.vid-body { padding: 0 12px 10px; }
+.vid-body .line { padding: 5px 0; border-top: 1px solid var(--grid); font-size: 13px; }
+.vid-body .line:first-child { border-top: 0; }
+.seg-time { color: var(--muted); font-variant-numeric: tabular-nums; margin-right: 10px; }
+
 .empty { color: var(--muted); font-size: 13px; padding: 8px 0; }
 .err-box { color: var(--series-2); font-size: 13px; white-space: pre-wrap; }
 /* min-width:0 是關鍵：flex 子項的預設 min-width 是 auto，
@@ -201,6 +215,14 @@ form.login input { width: 100%; margin-bottom: 12px; }
   </section>
 
   <div id="app" class="hidden">
+    <nav class="tabs" id="tabs">
+      <button data-view="overview" class="on">總覽</button>
+      <button data-view="ask">提問紀錄</button>
+      <button data-view="lib">詞庫與譯文</button>
+      <button data-view="misc">選段與設定</button>
+    </nav>
+
+    <div id="view-overview">
     <section class="card">
       <div class="hero">
         <span class="fig" id="total-usd">—</span>
@@ -240,6 +262,14 @@ form.login input { width: 100%; margin-bottom: 12px; }
     </section>
 
     <section class="card">
+      <h2>雲端備份了什麼</h2>
+      <div class="tiles" id="backup-tiles"></div>
+      <p class="note" id="backup-note"></p>
+    </section>
+    </div><!-- /view-overview -->
+
+    <div id="view-ask" class="hidden">
+    <section class="card">
       <h2>提問紀錄</h2>
       <div class="row" style="margin-bottom:12px">
         <input type="search" id="q" placeholder="搜尋問題、回答或字幕內容…" style="flex:1;min-width:200px">
@@ -248,6 +278,47 @@ form.login input { width: 100%; margin-bottom: 12px; }
       <div id="sessions"></div>
       <div class="empty hidden" id="sessions-empty"></div>
     </section>
+    </div><!-- /view-ask -->
+
+    <div id="view-lib" class="hidden">
+    <section class="card">
+      <h2>詞庫</h2>
+      <div class="row" style="margin-bottom:12px">
+        <input type="search" id="q-word" placeholder="搜尋單字或詞義…" style="flex:1;min-width:200px">
+        <select id="word-scope">
+          <option value="all">全部</option>
+          <option value="global">跨影片共用</option>
+          <option value="video">單片（含多義字）</option>
+        </select>
+      </div>
+      <div class="scroll-x"><table id="words-table"></table></div>
+      <div class="empty" id="words-more"></div>
+    </section>
+
+    <section class="card">
+      <h2>譯文</h2>
+      <div class="row" style="margin-bottom:12px">
+        <input type="search" id="q-trans" placeholder="搜尋譯文…" style="flex:1;min-width:200px">
+      </div>
+      <div id="trans-list"></div>
+      <div class="empty hidden" id="trans-empty"></div>
+    </section>
+    </div><!-- /view-lib -->
+
+    <div id="view-misc" class="hidden">
+    <section class="card">
+      <h2>選段循環</h2>
+      <div id="loops-list"></div>
+      <div class="empty hidden" id="loops-empty"></div>
+    </section>
+
+    <section class="card">
+      <h2>設定</h2>
+      <p class="note" style="margin-top:0" id="settings-when"></p>
+      <div class="scroll-x"><table id="settings-table"></table></div>
+      <div class="empty hidden" id="settings-empty">還沒有設定被同步上來。</div>
+    </section>
+    </div><!-- /view-misc -->
   </div>
 </main>
 
@@ -348,20 +419,35 @@ form.login input { width: 100%; margin-bottom: 12px; }
 
   // ---------- 資料 ----------
 
-  const data = { usage: [], sessions: [], messages: [], byId: new Map(), titles: new Map() };
+  const data = {
+    usage: [], sessions: [], messages: [], byId: new Map(), titles: new Map(),
+    glossGlobal: [], glossVideo: [], trans: [], loops: [], settings: null,
+  };
 
   async function loadAll() {
-    const [usage, sessions, messages] = await Promise.all([
+    const [usage, sessions, messages, gg, gv, tr, loops, settings] = await Promise.all([
       sb('usage_events?select=feature,model,cost_usd,in_tok,out_tok,video_id,created_at'
          + '&order=created_at.desc&limit=5000'),
       sb('ask_sessions?select=id,video_id,lang,video_title,ctx_text,ctx_start,ctx_end,model,created_at'
          + '&order=created_at.desc&limit=500'),
       sb('ask_messages?select=session_id,role,text,is_error,model,in_tok,out_tok,cost_usd,created_at'
          + '&order=created_at.asc,role.desc&limit=5000'),
+      sb('gloss_global?select=word,gloss,v,updated_at&order=updated_at.desc&limit=10000'),
+      sb('gloss_video?select=video_id,lang,word,gloss,v&order=updated_at.desc&limit=10000'),
+      sb('translations?select=video_id,lang,sent_hash,text,created_at'
+         + '&order=created_at.desc&limit=10000'),
+      sb('loops?select=video_id,client_id,start_s,end_s,text,created_at'
+         + '&order=created_at.desc&limit=2000'),
+      sb('settings?select=data,updated_at&limit=1'),
     ]);
     data.usage = usage;
     data.sessions = sessions;
     data.messages = messages;
+    data.glossGlobal = gg;
+    data.glossVideo = gv;
+    data.trans = tr;
+    data.loops = loops;
+    data.settings = (settings || [])[0] || null;
 
     data.byId = new Map();
     for (const m of messages) {
@@ -656,6 +742,185 @@ form.login input { width: 100%; margin-bottom: 12px; }
     sel.value = cur;
   }
 
+  // ---------- 雲端備份的內容 ----------
+  //
+  // 「上雲了」跟「看得到上了什麼」是兩件事。前者只是承諾，後者才是證據 ——
+  // 沒有這幾個畫面，使用者只能相信同步有在跑。
+
+  const MAX_ROWS = 300;   // 詞庫動輒上千列，全部畫出來會卡住捲動
+
+  // 影片標題只有 ask_sessions 帶得到；詞義與譯文那邊只有 video_id
+  const titleOf = (id) => data.titles.get(id) || id;
+
+  function renderBackup() {
+    const gvVideos = new Set(data.glossVideo.map(r => `${r.video_id}|${r.lang || ''}`)).size;
+    const trVideos = new Set(data.trans.map(r => `${r.video_id}|${r.lang || ''}`)).size;
+    const loopVideos = new Set(data.loops.map(r => r.video_id)).size;
+
+    const tiles = [
+      ['跨影片詞義', data.glossGlobal.length, '個字'],
+      ['單片詞義', data.glossVideo.length, `個字 · ${gvVideos} 部影片`],
+      ['譯文', data.trans.length, `句 · ${trVideos} 部影片`],
+      ['選段循環', data.loops.length, `段 · ${loopVideos} 部影片`],
+    ];
+    const box = $('backup-tiles');
+    box.replaceChildren();
+    for (const [k, v, unit] of tiles) {
+      const t = el('div', 'tile');
+      t.append(el('div', 'k', k), el('div', 'v', String(v)), el('div', 'k', unit));
+      box.append(t);
+    }
+    $('backup-note').textContent = data.settings
+      ? `設定最後同步於 ${fmtWhen(data.settings.updated_at)}。`
+      : '設定還沒有同步上來。';
+  }
+
+  function renderWords() {
+    const needle = $('q-word').value.trim().toLowerCase();
+    const scope = $('word-scope').value;
+
+    let rows = [];
+    if (scope !== 'video') {
+      rows = rows.concat(data.glossGlobal.map(r => ({
+        word: r.word, gloss: r.gloss, where: '跨影片共用',
+      })));
+    }
+    if (scope !== 'global') {
+      rows = rows.concat(data.glossVideo.map(r => ({
+        word: r.word, gloss: r.gloss, where: titleOf(r.video_id),
+      })));
+    }
+    if (needle) {
+      rows = rows.filter(r => (r.word || '').toLowerCase().includes(needle)
+                           || (r.gloss || '').toLowerCase().includes(needle));
+    }
+
+    const total = rows.length;
+    const shown = rows.slice(0, MAX_ROWS);
+
+    const t = $('words-table');
+    t.replaceChildren();
+    const head = t.insertRow();
+    for (const h of ['單字', '詞義', '來源']) {
+      const th = document.createElement('th');
+      th.textContent = h;
+      head.append(th);
+    }
+    for (const r of shown) {
+      const tr = t.insertRow();
+      tr.insertCell().textContent = r.word;
+      tr.insertCell().textContent = r.gloss;
+      const c = tr.insertCell();
+      c.textContent = r.where;
+      c.style.color = 'var(--muted)';
+    }
+    $('words-more').textContent = total === 0
+      ? (needle ? '沒有符合的字。' : '雲端還沒有詞義。')
+      : total > shown.length ? `顯示前 ${shown.length} 筆，共 ${total} 筆 —— 用搜尋縮小範圍。`
+      : `共 ${total} 筆。`;
+  }
+
+  const openVids = new Set();
+
+  function renderTrans() {
+    const needle = $('q-trans').value.trim().toLowerCase();
+    const box = $('trans-list'), empty = $('trans-empty');
+    box.replaceChildren();
+
+    const byVideo = new Map();
+    for (const r of data.trans) {
+      if (needle && !(r.text || '').toLowerCase().includes(needle)) continue;
+      const key = `${r.video_id}|${r.lang || ''}`;
+      if (!byVideo.has(key)) byVideo.set(key, { video_id: r.video_id, rows: [] });
+      byVideo.get(key).rows.push(r);
+    }
+
+    empty.classList.toggle('hidden', byVideo.size > 0);
+    if (!byVideo.size) {
+      empty.textContent = needle ? '沒有符合的譯文。' : '雲端還沒有譯文。';
+      return;
+    }
+    for (const [key, g] of byVideo) {
+      box.append(renderVidGroup(key, titleOf(g.video_id), g.rows.length + ' 句',
+        () => g.rows.map(r => {
+          const line = el('div', 'line');
+          line.append(highlight(r.text || '', needle));
+          return line;
+        })));
+    }
+  }
+
+  function renderLoops() {
+    const box = $('loops-list'), empty = $('loops-empty');
+    box.replaceChildren();
+    const byVideo = new Map();
+    for (const r of data.loops) {
+      if (!byVideo.has(r.video_id)) byVideo.set(r.video_id, []);
+      byVideo.get(r.video_id).push(r);
+    }
+    empty.classList.toggle('hidden', byVideo.size > 0);
+    if (!byVideo.size) { empty.textContent = '雲端還沒有選段。'; return; }
+
+    for (const [vid, rows] of byVideo) {
+      rows.sort((a, b) => (a.start_s || 0) - (b.start_s || 0));
+      box.append(renderVidGroup('loop:' + vid, titleOf(vid), rows.length + ' 段',
+        () => rows.map(r => {
+          const line = el('div', 'line');
+          line.append(el('span', 'seg-time', `${fmtSec(r.start_s)}–${fmtSec(r.end_s)}`));
+          line.append(document.createTextNode(r.text || '（沒有文字）'));
+          return line;
+        })));
+    }
+  }
+
+  // 收合的影片群組。譯文與選段共用 —— 兩者的形狀一樣：一部影片底下一串東西。
+  function renderVidGroup(key, title, countText, buildLines) {
+    const open = openVids.has(key);
+    const g = el('div', 'vid-group');
+    const head = el('div', 'vid-head');
+    head.append(el('span', 'vid-title', title), el('span', 'vid-count', countText),
+                el('span', 'vid-count', open ? '▾' : '▸'));
+    head.addEventListener('click', () => {
+      if (open) openVids.delete(key); else openVids.add(key);
+      renderTrans(); renderLoops();
+    });
+    g.append(head);
+    if (open) {
+      const body = el('div', 'vid-body');
+      for (const line of buildLines()) body.append(line);
+      g.append(body);
+    }
+    return g;
+  }
+
+  function fmtSec(s) {
+    const n = Math.max(0, Math.floor(Number(s) || 0));
+    return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}`;
+  }
+
+  function renderSettings() {
+    const t = $('settings-table'), empty = $('settings-empty');
+    t.replaceChildren();
+    const d = data.settings && data.settings.data;
+    empty.classList.toggle('hidden', Boolean(d));
+    $('settings-when').textContent = data.settings
+      ? `最後同步於 ${fmtWhen(data.settings.updated_at)}` : '';
+    if (!d) return;
+
+    const head = t.insertRow();
+    for (const h of ['項目', '值']) {
+      const th = document.createElement('th');
+      th.textContent = h;
+      head.append(th);
+    }
+    for (const [k, v] of Object.entries(d)) {
+      const tr = t.insertRow();
+      tr.insertCell().textContent = k;
+      const c = tr.insertCell();
+      c.textContent = (v && typeof v === 'object') ? JSON.stringify(v) : String(v);
+    }
+  }
+
   function renderAll() {
     renderSummary();
     renderDaily();
@@ -663,6 +928,11 @@ form.login input { width: 100%; margin-bottom: 12px; }
     renderVideos();
     renderVideoFilter();
     renderSessions();
+    renderBackup();
+    renderWords();
+    renderTrans();
+    renderLoops();
+    renderSettings();
   }
 
   // ---------- 進出場 ----------
@@ -717,6 +987,11 @@ form.login input { width: 100%; margin-bottom: 12px; }
       usage_events: data.usage,
       ask_sessions: data.sessions,
       ask_messages: data.messages,
+      gloss_global: data.glossGlobal,
+      gloss_video: data.glossVideo,
+      translations: data.trans,
+      loops: data.loops,
+      settings: data.settings,
     }, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -725,12 +1000,27 @@ form.login input { width: 100%; margin-bottom: 12px; }
     URL.revokeObjectURL(a.href);
   });
 
-  let searchTimer = null;
-  $('q').addEventListener('input', () => {
-    clearTimeout(searchTimer);
-    searchTimer = setTimeout(renderSessions, 120);
-  });
+  function debounce(fn, ms) {
+    let t = null;
+    return () => { clearTimeout(t); t = setTimeout(fn, ms || 120); };
+  }
+  $('q').addEventListener('input', debounce(renderSessions));
   $('video-filter').addEventListener('change', renderSessions);
+  $('q-word').addEventListener('input', debounce(renderWords));
+  $('word-scope').addEventListener('change', renderWords);
+  $('q-trans').addEventListener('input', debounce(renderTrans));
+
+  $('tabs').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-view]');
+    if (!btn) return;
+    for (const b of $('tabs').querySelectorAll('button')) {
+      b.classList.toggle('on', b === btn);
+    }
+    for (const v of ['overview', 'ask', 'lib', 'misc']) {
+      $('view-' + v).classList.toggle('hidden', v !== btn.dataset.view);
+    }
+    window.scrollTo(0, 0);
+  });
 
   boot();
 })();
