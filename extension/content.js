@@ -2475,6 +2475,10 @@
       // 譯文原本被靜靜漏掉：cacheExport 有回傳，cacheImport 也吃得下，
       // 只有這裡沒寫進檔案。匯出的人以為備份完整了，其實翻譯的錢沒被保住。
       trans: res.trans || {},
+      // 提問回答只有這個檔可以救 —— 它不排進同步佇列，被 LRU 汰換掉就沒了
+      // （見 background.js 的 askCacheGet）。上面那段譯文的教訓就在同一行：
+      // cacheExport 回傳了、cacheImport 吃得下，漏的永遠是這裡。
+      ask: res.ask || {},
     };
     const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -2487,8 +2491,11 @@
     setTimeout(() => URL.revokeObjectURL(url), 10000);
     const sents = Object.values(payload.trans)
       .reduce((n, e) => n + Object.keys(e.sents || {}).length, 0);
+    const answers = Object.values(payload.ask)
+      .reduce((n, e) => n + Object.keys(e.answers || {}).length, 0);
     toast(`EchoLoop：已匯出 ${Object.keys(payload.words).length} 個字`
-      + (sents ? `、${sents} 句譯文` : ''));
+      + (sents ? `、${sents} 句譯文` : '')
+      + (answers ? `、${answers} 則回答` : ''));
   }
 
   function importGlossCache() {
@@ -2515,8 +2522,11 @@
       toast('EchoLoop：詞庫匯入中…');
       const res = await callBridge({ type: 'cacheImport', data }, 120000);
       if (!res || !res.ok) { toast('EchoLoop：詞庫匯入失敗'); return; }
-      toast(`EchoLoop：匯入完成 —— 新增 ${res.added}、更新 ${res.updated}、略過 ${res.skipped}`);
+      toast(`EchoLoop：匯入完成 —— 新增 ${res.added}、更新 ${res.updated}、略過 ${res.skipped}`
+        + (res.sents ? `、譯文 ${res.sents} 句` : '')
+        + (res.answers ? `、回答 ${res.answers} 則` : ''));
       updateCacheLabel();
+      loadAskCache();      // 匯進來的回答要立刻能命中，不必等換影片
       // 匯進來的字要立刻能用，重跑一次預跑把它們收進 runtime
       if (state.glossEnabled && state.cues.length) prepareGlossary();
     });

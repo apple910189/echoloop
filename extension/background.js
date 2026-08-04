@@ -686,6 +686,7 @@ async function cacheExport() {
   const words = {};
   const videos = {};
   const trans = {};
+  const ask = {};
   for (const [k, val] of Object.entries(all)) {
     if (k.startsWith(CACHE_PREFIX)) {
       if (val && val.g) words[k.slice(CACHE_PREFIX.length)] = { g: val.g, v: val.v || 0, ts: val.ts || 0 };
@@ -693,9 +694,13 @@ async function cacheExport() {
       if (val && val.words) videos[k.slice(VIDEO_PREFIX.length)] = val;
     } else if (k.startsWith(TRANS_PREFIX)) {
       if (val && val.sents) trans[k.slice(TRANS_PREFIX.length)] = val;
+    } else if (k.startsWith(ASK_PREFIX)) {
+      // 提問回答不會從雲端補回來（見 askCacheGet 的說明），匯出檔是它唯一的
+      // 備援。舊版匯出檔沒有這一欄，匯入時當空的處理即可。
+      if (val && val.answers) ask[k.slice(ASK_PREFIX.length)] = val;
     }
   }
-  return { words, videos, trans };
+  return { words, videos, trans, ask };
 }
 
 // 合併而非覆蓋 —— 匯入別人的詞庫不該弄丟自己已經查過的字。
@@ -751,7 +756,24 @@ async function cacheImport(data) {
     sents += gain;
   }
 
-  return { added, updated, skipped, sents };
+  // 提問回答同樣以「單筆」為單位合併，理由與翻譯一模一樣：每一則都是分開
+  // 付過錢的，整包比新舊會讓筆數少的那邊整包消失。
+  const ask = (data && data.ask) || {};
+  let answers = 0;
+  for (const [key, entry] of Object.entries(ask)) {
+    if (!entry || !entry.answers) continue;
+    const k = ASK_PREFIX + key;
+    const got = await chrome.storage.local.get(k);
+    const cur = got[k]?.answers || {};
+    const merged = Object.assign({}, entry.answers, cur);   // 已有的優先
+    const gain = Object.keys(merged).length - Object.keys(cur).length;
+    if (!gain) continue;
+    await chrome.storage.local.set({ [k]: { answers: merged, ts: Date.now() } });
+    await touchLru(ASK_INDEX_KEY, k);
+    answers += gain;
+  }
+
+  return { added, updated, skipped, sents, answers };
 }
 
 async function cacheStats() {
