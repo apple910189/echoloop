@@ -249,6 +249,36 @@ const askMsg = (model) => ({
   el.askState.ctx = null;
   check('沒選內容時也組得出背景', el.askContextBlock().includes('沒有框選'), el.askContextBlock());
 
+  // ---------- 第三段：字幕列的「問」鈕 ----------
+  //
+  // 一鍵提問繞過了挑字流程，所選範圍是程式自己填的 —— 填錯（差一列、或只取到
+  // 半句）不會報錯，模型照樣會回答，只是在解釋別句話。那種錯只有讀答案的人
+  // 察覺得到，所以這裡守住「按哪一列就問哪一列」。
+
+  console.log('');
+  console.log('AI 提問：字幕列一鍵提問');
+
+  el.askState.ctx = null;
+  el.askState.messages = [];
+  el.askCue(2);
+
+  const ctx = el.askState.ctx;
+  check('所選範圍就是那一列整句',
+    ctx && ctx.text === 'they really cooked' && ctx.start === 4 && ctx.end === 6, ctx);
+  check('起訖列都指向自己（前後文才抓得對）', ctx && ctx.ci === 2 && ctx.cj === 2, ctx);
+  // 不等 await 就檢查：sendAsk 在第一個 await 之前就把問句推進對話，
+  // 而假環境沒有橋接，await 之後的東西永遠不會來
+  check('直接送出解釋問句，不必再打字',
+    el.askState.messages.length === 1 &&
+    el.askState.messages[0].role === 'user' &&
+    el.askState.messages[0].text === '請解釋所選內容的意思。', el.askState.messages);
+  check('送出後標記為忙碌（避免連點兩次問兩次）', el.askState.busy === true);
+
+  el.askState.ctx = null;
+  el.askState.messages = [];
+  el.askCue(99);
+  check('列不存在時什麼都不做', el.askState.ctx === null && !el.askState.messages.length);
+
   console.log('');
   console.log(failed ? `${failed} 項失敗` : '全部通過');
   process.exit(failed ? 1 : 0);
