@@ -186,7 +186,7 @@ function makeStack() {
     glossState: { hasBridge: true },
     askState: {
       ctx: { text: 'never gonna give you up', start: 12.5, end: 15.0 },
-      messages: [], sessionId: null, sessionSaved: false,
+      messages: [], sessionId: null, sessionSaved: false, pending: [],
     },
     state: {
       askModel: 'claude-sonnet-5',

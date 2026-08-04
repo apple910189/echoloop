@@ -24,6 +24,7 @@ function check(name, cond, extra) {
 const bgSrc = fs.readFileSync(__dirname + '/../extension/background.js', 'utf8');
 
 const sent = [];      // 每一次打到 API 的 body
+const extStore = new Map();   // 假的 chrome.storage.local（提問快取住在這裡）
 let listener = null;
 
 const chrome = {
@@ -36,12 +37,20 @@ const chrome = {
     onInstalled: { addListener() {} },
     onStartup: { addListener() {} },
   },
+  // 這個替身以前是空殼（get 永遠回 {}）。提問快取就住在這裡，空殼會讓
+  // 「第二次不打 API」永遠測不出來 —— 替身比本體寬鬆的地方，就是測不到的地方。
   storage: {
     local: {
-      async get() { return {}; },
-      async set() {},
-      async remove() {},
-      async getBytesInUse() { return 0; },
+      async get(keys) {
+        if (keys === null || keys === undefined) return Object.fromEntries(extStore);
+        const list = Array.isArray(keys) ? keys : [keys];
+        const out = {};
+        for (const k of list) if (extStore.has(k)) out[k] = extStore.get(k);
+        return out;
+      },
+      async set(obj) { for (const [k, v] of Object.entries(obj)) extStore.set(k, v); },
+      async remove(keys) { for (const k of (Array.isArray(keys) ? keys : [keys])) extStore.delete(k); },
+      async getBytesInUse() { return JSON.stringify(Object.fromEntries(extStore)).length; },
     },
   },
 };
@@ -131,6 +140,7 @@ const askMsg = (model) => ({
   console.log('AI 提問：記帳與影片背景');
 
   const store = new Map();
+  const msgListeners = [];
   const stubEl = () => {
     const node = {
       style: {}, dataset: {}, children: [], textContent: '', title: '',
@@ -152,7 +162,19 @@ const askMsg = (model) => ({
       setItem: (k, v) => store.set(k, String(v)),
       removeItem: (k) => store.delete(k),
     },
-    addEventListener() {}, removeEventListener() {}, postMessage() {},
+    // 假的 bridge.js：把 content.js 丟到 window 上的請求轉給 background.js
+    // 的 onMessage，再把回覆送回去。以前這兩支在測試裡是斷開的（postMessage
+    // 空實作），所以任何「查了快取才決定要不要打 API」的行為都測不到。
+    addEventListener(type, fn) { if (type === 'message') msgListeners.push(fn); },
+    removeEventListener() {},
+    postMessage(msg) {
+      if (!msg || msg.type !== 'echoloop-gloss-req') return;
+      send(msg.payload).then((payload) => {
+        for (const fn of msgListeners) {
+          fn({ source: win, data: { type: 'echoloop-gloss-res', reqId: msg.reqId, payload } });
+        }
+      });
+    },
     getSelection: () => null,
     matchMedia: () => ({ matches: false, addEventListener() {} }),
     ResizeObserver: class { observe() {} disconnect() {} },
@@ -278,6 +300,68 @@ const askMsg = (model) => ({
   el.askState.messages = [];
   el.askCue(99);
   check('列不存在時什麼都不做', el.askState.ctx === null && !el.askState.messages.length);
+
+  // ---------- 第四段：提問快取 ----------
+  //
+  // 「問」鈕送的是固定問句＋固定背景，同一句點兩次就是同一個請求。第二次還去
+  // 打 API 的話，付的錢買到的是完全一樣的一段話。這一段用真正的 background.js
+  // 當後端（假的 chrome.storage.local），所以測到的是完整那條路，不是替身。
+
+  console.log('');
+  console.log('AI 提問：同樣的東西不再付第二次錢');
+
+  // 讓事情跑完：橋接是 promise 串起來的，沒有真的 timer 要等
+  const settle = async () => { for (let i = 0; i < 30; i++) await new Promise(r => setImmediate(r)); };
+
+  el.state.trackIndex = 0;
+  el.state.tracks = [{ languageCode: 'en', name: 'English', kind: '' }];
+  await el.loadAskCache();
+
+  let n0 = sent.length;
+  el.askCue(2);
+  await settle();
+  check('第一次真的打了 API', sent.length === n0 + 1, sent.length - n0);
+  check('答案進了對話', el.askState.messages[1]
+    && el.askState.messages[1].text === '這裡的 "cook" 是俚語，指做得很好。', el.askState.messages);
+  check('第一次不標快取', !el.askState.messages[1].cached);
+
+  n0 = sent.length;
+  el.askCue(2);
+  await settle();
+  check('第二次完全沒打 API', sent.length === n0, sent.length - n0);
+  check('第二次拿到同一段答案',
+    el.askState.messages[1].text === '這裡的 "cook" 是俚語，指做得很好。', el.askState.messages);
+  check('第二次標成快取（否則使用者會以為計費壞了）', el.askState.messages[1].cached === true);
+  check('快取那一輪排隊等著補推雲端', el.askState.pending.length === 1, el.askState.pending);
+  check('問排在答前面（同毫秒的話讀回來順序未定義）',
+    el.askState.pending[0] && Date.parse(el.askState.pending[0].answeredAt)
+      > Date.parse(el.askState.pending[0].askedAt), el.askState.pending[0]);
+
+  // 重新整理分頁＝記憶體那份沒了。真正該守的是「答案有沒有落到 storage」，
+  // 只清 map 再讀一次就分得出來。
+  el.askCacheState.map.clear();
+  el.askCacheState.vkey = '';
+  await el.loadAskCache();
+  n0 = sent.length;
+  el.askCue(2);
+  await settle();
+  check('重新載入後仍然命中（答案有落到 storage）', sent.length === n0, sent.length - n0);
+
+  // 換模型＝換一個請求。這是使用者唯一的「我要聽別的說法」出口，不能被快取吃掉。
+  el.state.askModel = 'claude-haiku-4-5';
+  n0 = sent.length;
+  el.askCue(2);
+  await settle();
+  check('換模型會重新問', sent.length === n0 + 1, sent.length - n0);
+  check('重新問的那次用了新模型', sent[sent.length - 1].model === 'claude-haiku-4-5',
+    sent[sent.length - 1].model);
+  el.state.askModel = 'claude-sonnet-5';
+
+  // 換一列＝背景不同（前後 4 句都跟著移動），本來就該重新問
+  n0 = sent.length;
+  el.askCue(1);
+  await settle();
+  check('換一句會重新問', sent.length === n0 + 1, sent.length - n0);
 
   console.log('');
   console.log(failed ? `${failed} 項失敗` : '全部通過');

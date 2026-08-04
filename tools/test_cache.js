@@ -98,6 +98,18 @@ function check(name, cond, extra) {
   await send({ type: 'transPut', key: 'abc123|en', sents: { h2: '第二句' } });
   await send({ type: 'transDel', key: 'other|en' });   // 收掉這一段用的 fixture
 
+  // 提問回答跟翻譯一樣是「一次一則」寫進來的，覆蓋式寫入會把同一部影片先前
+  // 問過的其他句子全部弄丟 —— 每一則都是分開付過錢的。
+  console.log('提問快取：一次寫一則，寫入必須是併入');
+  await send({ type: 'askCachePut', key: 'abc123|en', answers: { k1: '第一則回答' } });
+  await send({ type: 'askCachePut', key: 'abc123|en', answers: { k2: '第二則回答' } });
+  r = await send({ type: 'askCacheGet', key: 'abc123|en' });
+  check('後寫入不蓋掉先前的回答',
+    r.entry.answers.k1 === '第一則回答' && r.entry.answers.k2 === '第二則回答', r.entry);
+  check('沒問過的影片回 null', (await send({ type: 'askCacheGet', key: 'zzz|en' })).entry === null);
+  check('提問走自己的 LRU 佇列（不跟翻譯／字義搶 60 部的額度）',
+    (store.get('askIndex') || []).includes('ask:abc123|en'), store.get('askIndex'));
+
   console.log('匯入：合併而非覆蓋');
   const imp1 = await send({
     type: 'cacheImport',
@@ -132,11 +144,28 @@ function check(name, cond, extra) {
   check('自己翻過的句子不被匯入蓋掉', r.entry.sents.h1 === '第一句', r.entry);
   check('匯入補上缺的句子', r.entry.sents.h3 === '第三句', r.entry);
 
+  // 提問回答不排進同步佇列，也就不會從雲端補回來 —— 匯出檔是它唯一的備援
+  const imp4 = await send({
+    type: 'cacheImport',
+    data: {
+      words: {},
+      videos: {},
+      ask: { 'abc123|en': { answers: { k1: '別的版本', k3: '第三則回答' }, ts: 9e12 } },
+    },
+  });
+  check('匯入回答：只補沒有的那幾則', imp4.answers === 1, imp4);
+  r = await send({ type: 'askCacheGet', key: 'abc123|en' });
+  check('自己問過的回答不被匯入蓋掉', r.entry.answers.k1 === '第一則回答', r.entry);
+  check('匯入補上缺的回答', r.entry.answers.k3 === '第三則回答', r.entry);
+  const imp5 = await send({ type: 'cacheImport', data: { words: {}, videos: {} } });
+  check('舊版匯出檔沒有 ask 這一欄也不會炸', imp5.answers === 0, imp5);
+
   console.log('匯出');
   const exp = await send({ type: 'cacheExport' });
   check('匯出全部全域字', Object.keys(exp.words).length === 4, Object.keys(exp.words));
   check('匯出單片字', Object.keys(exp.videos).length === 1, Object.keys(exp.videos));
   check('匯出翻譯', Object.keys(exp.trans['abc123|en'].sents).length === 3, exp.trans);
+  check('匯出提問回答', Object.keys(exp.ask['abc123|en'].answers).length === 3, exp.ask);
   check('vidIndex 這類內部鍵不混進詞庫', !exp.words.vidIndex && !exp.videos.vidIndex);
 
   console.log('單片快取汰換：上限 60 部');

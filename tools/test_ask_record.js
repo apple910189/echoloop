@@ -52,6 +52,9 @@ function makeEnv({ hasBridge = true } = {}) {
       messages: [],
       sessionId: null,
       sessionSaved: false,
+      // 替身要跟本體一樣完整。少一個欄位，測到的就是一個比真的寬鬆的 askState，
+      // 而 saveAskTurn 會從這裡讀「快取命中但還沒推上去」的那幾輪。
+      pending: [],
     },
     state: {
       askModel: 'claude-sonnet-5',
@@ -148,6 +151,44 @@ console.log('\n第二輪只推訊息，不再推一次 session');
   // 每一輪都整包重送，所以 in_tok 本來就會愈來愈大 —— 這正是「愈問愈貴」的來源
   check('第二輪的 in_tok 比第一輪大',
         second[1].row.in_tok > env.pushed[2].row.in_tok);
+}
+
+console.log('\n快取命中的那一輪，等到有人追問才補推上去');
+{
+  // 快取命中沒有打 API，所以當下什麼都不推（那則問答上次就進雲端了）。
+  // 但追問是整包重送的 —— 使用者這次付的錢包含前面那一輪，紀錄裡少了它，
+  // 追問就變成一句沒有前文的話。
+  const env = makeEnv();
+  env.askState.pending = [{
+    question: '請解釋所選內容的意思。',
+    answer: '就是不會放棄你。',
+    askedAt: '2026-08-03T10:00:00.000Z',
+    answeredAt: '2026-08-03T10:00:00.001Z',
+  }];
+  env.saveAskTurn('那 give up 是片語嗎？', '是。', { input_tokens: 900, output_tokens: 40 },
+    '2026-08-03T10:05:00.000Z');
+
+  const tables = env.pushed.map(p => p.table);
+  check('五筆：session + 快取那一輪的問答 + 這一輪的問答',
+        JSON.stringify(tables) === JSON.stringify(
+          ['ask_sessions', 'ask_messages', 'ask_messages', 'ask_messages', 'ask_messages']),
+        JSON.stringify(tables));
+  check('快取那一輪排在前面',
+        env.pushed[1].row.text === '請解釋所選內容的意思。'
+        && env.pushed[2].row.text === '就是不會放棄你。',
+        JSON.stringify(env.pushed.slice(1, 3).map(p => p.row.text)));
+  check('快取那一則不記 token 與花費（它沒花錢）',
+        env.pushed[2].row.in_tok === undefined && env.pushed[2].row.cost_usd === undefined,
+        JSON.stringify(env.pushed[2].row));
+  check('付錢的是這一輪的回答',
+        env.pushed[4].row.in_tok === 900 && env.pushed[4].row.out_tok === 40,
+        JSON.stringify(env.pushed[4].row));
+  // session 若用追問的時間開場，它會晚於自己的第一則訊息
+  check('session 從快取那一輪開始算',
+        env.pushed[0].row.created_at === '2026-08-03T10:00:00.000Z',
+        env.pushed[0].row.created_at);
+  check('推完就清空，不會在下一輪重推一次',
+        env.askState.pending.length === 0, JSON.stringify(env.askState.pending));
 }
 
 console.log('\n答不出來的那一輪也要留下來');
