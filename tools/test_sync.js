@@ -652,6 +652,130 @@ const session = (over = {}) => Object.assign({
     check('依影片過濾', /video_id=eq\.dQw4w9WgXcQ/.test(url), url);
   }
 
+  // ================= Phase 2：詞義／翻譯／設定的同步 =================
+
+  console.log('\n寫進本地的東西會自己排隊');
+  {
+    const bg = makeBg();
+    bg.route([ok204('/rest/v1/gloss_global')]);
+    await bg.send({ type: 'cachePut', entries: [
+      { word: 'ubiquitous', g: '無所不在', v: 3 },
+      { word: 'nuance', g: '細微差別', v: 3 },
+    ] });
+    await bg.send({ type: 'syncFlush' });
+    const body = JSON.parse(bg.posts('gloss_global')[0].init.body);
+    check('全域詞義推上去了', body.length === 2, JSON.stringify(body));
+    check('欄位對得上 schema',
+          body[0].word === 'ubiquitous' && body[0].gloss === '無所不在' && body[0].v === 3,
+          JSON.stringify(body[0]));
+  }
+  {
+    const bg = makeBg();
+    bg.route([ok204('/rest/v1/translations')]);
+    await bg.send({ type: 'transPut', key: 'dQw4w9WgXcQ|en',
+                    sents: { '9.abc.def': '絕不會放棄你' } });
+    await bg.send({ type: 'syncFlush' });
+    const row = JSON.parse(bg.posts('translations')[0].init.body)[0];
+    check('翻譯的影片與字幕軌切得對',
+          row.video_id === 'dQw4w9WgXcQ' && row.lang === 'en', JSON.stringify(row));
+    check('sent_hash 原封不動（換軌重切句之後還找得回來）',
+          row.sent_hash === '9.abc.def' && row.text === '絕不會放棄你');
+  }
+
+  console.log('\n單片詞義只推「這次真的變動的」');
+  {
+    // content.js 每次傳的是整份 words，不是這次新增的那幾個。全部排進去的話，
+    // 每查一個新字就等於重送整部影片的詞庫 —— 一部片幾百個字，佇列很快就滿。
+    const bg = makeBg();
+    bg.route([ok204('/rest/v1/gloss_video')]);
+    await bg.send({ type: 'videoPut', key: 'vid1|en', v: 3,
+                    words: { alpha: '甲', beta: '乙', gamma: '丙' } });
+    await bg.send({ type: 'syncFlush' });
+    const first = JSON.parse(bg.posts('gloss_video')[0].init.body);
+    check('第一次三個字都推', first.length === 3, JSON.stringify(first.map(r => r.word)));
+
+    // 再查到一個新字，content.js 會把四個字整份送進來
+    await bg.send({ type: 'videoPut', key: 'vid1|en', v: 3,
+                    words: { alpha: '甲', beta: '乙', gamma: '丙', delta: '丁' } });
+    await bg.send({ type: 'syncFlush' });
+    const second = JSON.parse(bg.posts('gloss_video')[1].init.body);
+    check('第二次只推新的那一個', second.length === 1 && second[0].word === 'delta',
+          JSON.stringify(second.map(r => r.word)));
+
+    // 詞義被更新（換了更好的譯法）也算變動
+    await bg.send({ type: 'videoPut', key: 'vid1|en', v: 3,
+                    words: { alpha: '甲甲', beta: '乙', gamma: '丙', delta: '丁' } });
+    await bg.send({ type: 'syncFlush' });
+    const third = JSON.parse(bg.posts('gloss_video')[2].init.body);
+    check('改過的字會重推', third.length === 1 && third[0].gloss === '甲甲',
+          JSON.stringify(third));
+
+    // 完全沒變就不該有第四次請求
+    const before = bg.posts('gloss_video').length;
+    await bg.send({ type: 'videoPut', key: 'vid1|en', v: 3,
+                    words: { alpha: '甲甲', beta: '乙', gamma: '丙', delta: '丁' } });
+    await bg.send({ type: 'syncFlush' });
+    check('沒有變動就完全不送', bg.posts('gloss_video').length === before,
+          `又送了 ${bg.posts('gloss_video').length - before} 次`);
+  }
+
+  console.log('\n從雲端回填：只補本地完全沒有的');
+  {
+    const bg = makeBg();
+    // 本地已經有 vid1 的譯文（使用者正在用），vid2 完全沒有
+    bg.store.set('tr:vid1|en', { sents: { h1: '本地的譯文' }, ts: Date.now() });
+    bg.store.set('g:alpha', { g: '本地的字義', v: 3, ts: Date.now() });
+    bg.route([
+      { match: '/rest/v1/gloss_global', status: 200, body: [
+        { word: 'alpha', gloss: '雲端的字義', v: 3 },
+        { word: 'omega', gloss: '雲端才有的字', v: 3 },
+      ] },
+      { match: '/rest/v1/gloss_video', status: 200, body: [
+        { video_id: 'vid2', lang: 'en', word: 'zeta', gloss: '雲端的', v: 3 },
+      ] },
+      { match: '/rest/v1/translations', status: 200, body: [
+        { video_id: 'vid1', lang: 'en', sent_hash: 'h2', text: '雲端的譯文（不該進來）' },
+        { video_id: 'vid2', lang: 'en', sent_hash: 'h9', text: '雲端才有的譯文' },
+      ] },
+      { match: '/rest/v1/settings', status: 200, body: [
+        { data: { speed: 0.75 }, updated_at: '2026-08-03T00:00:00Z' } ] },
+      { match: '/rest/v1/loops', status: 200, body: [] },
+    ]);
+    const r = await bg.send({ type: 'syncPull' });
+    check('回報成功', r.ok === true, JSON.stringify(r));
+
+    check('本地已有的字不被覆蓋',
+          bg.store.get('g:alpha').g === '本地的字義', bg.store.get('g:alpha').g);
+    check('本地沒有的字補進來',
+          bg.store.get('g:omega') && bg.store.get('g:omega').g === '雲端才有的字');
+    check('只算真的補進去的那些', r.words === 1, `回報 ${r.words}`);
+
+    // 這一條是整個回填規則的重點：使用者手動清掉某部影片的譯文（想重翻），
+    // 回填不能把它救回來
+    check('本地有譯文的影片整部跳過',
+          JSON.stringify(bg.store.get('tr:vid1|en').sents) === JSON.stringify({ h1: '本地的譯文' }),
+          JSON.stringify(bg.store.get('tr:vid1|en').sents));
+    check('本地沒有的影片整部補進來',
+          bg.store.get('tr:vid2|en') && bg.store.get('tr:vid2|en').sents.h9 === '雲端才有的譯文');
+    check('單片詞義同一套規則',
+          bg.store.get('vid:vid2|en') && bg.store.get('vid:vid2|en').words.zeta === '雲端的');
+
+    // 設定與選段住在頁面的 localStorage，SW 碰不到，只能先放中繼區
+    const pulled = bg.store.get('pulledState');
+    check('設定放進中繼區等 content.js 來拿',
+          pulled && pulled.settings && pulled.settings.data.speed === 0.75,
+          JSON.stringify(pulled && pulled.settings));
+    const got = await bg.send({ type: 'pulledState' });
+    check('content.js 拿得到', got.ok && got.state.settings.data.speed === 0.75);
+  }
+  {
+    const bg = makeBg({ signedIn: false });
+    bg.route([]);
+    const r = await bg.send({ type: 'syncPull' });
+    check('未登入時回 signedout，不噴例外', r.ok === false && r.code === 'signedout',
+          JSON.stringify(r));
+  }
+
   console.log('\n未登入時讀取端點不會噴例外');
   {
     const bg = makeBg({ signedIn: false });
