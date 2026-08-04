@@ -2462,6 +2462,9 @@
       exportedAt: new Date().toISOString(),
       words: res.words || {},
       videos: res.videos || {},
+      // 譯文原本被靜靜漏掉：cacheExport 有回傳，cacheImport 也吃得下，
+      // 只有這裡沒寫進檔案。匯出的人以為備份完整了，其實翻譯的錢沒被保住。
+      trans: res.trans || {},
     };
     const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -2472,7 +2475,10 @@
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 10000);
-    toast(`EchoLoop：已匯出 ${Object.keys(payload.words).length} 個字`);
+    const sents = Object.values(payload.trans)
+      .reduce((n, e) => n + Object.keys(e.sents || {}).length, 0);
+    toast(`EchoLoop：已匯出 ${Object.keys(payload.words).length} 個字`
+      + (sents ? `、${sents} 句譯文` : ''));
   }
 
   function importGlossCache() {
