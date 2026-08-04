@@ -434,6 +434,24 @@ const session = (over = {}) => Object.assign({
     check('ask_messages 是 append-only',
           /ignore-duplicates/.test(bg.posts('ask_messages')[0].init.headers.Prefer));
   }
+  {
+    // 提問回答走的規則要跟譯文一模一樣 —— 它們是同一種東西（付過錢的結果），
+    // 只是一個以句子雜湊為鍵、一個以整包請求的雜湊為鍵
+    const bg = makeBg();
+    bg.route([ok204('/rest/v1/ask_answers')]);
+    await bg.send({ type: 'askCachePut', key: 'dQw4w9WgXcQ|en',
+                    answers: { '7.aaa.bbb': '這是俚語' }, model: 'claude-sonnet-5' });
+    await bg.send({ type: 'syncFlush' });
+    const row = JSON.parse(bg.posts('ask_answers')[0].init.body)[0];
+    check('提問回答的影片與字幕軌切得對',
+          row.video_id === 'dQw4w9WgXcQ' && row.lang === 'en', JSON.stringify(row));
+    check('req_hash 與回答原封不動',
+          row.req_hash === '7.aaa.bbb' && row.answer === '這是俚語', JSON.stringify(row));
+    check('帶著模型（那一列自己要說得出是誰答的）',
+          row.model === 'claude-sonnet-5', row.model);
+    check('ask_answers 是「有就不覆蓋」',
+          /ignore-duplicates/.test(bg.posts('ask_answers')[0].init.headers.Prefer));
+  }
 
   console.log('\n送不出去的要留著');
   {
@@ -724,6 +742,7 @@ const session = (over = {}) => Object.assign({
     const bg = makeBg();
     // 本地已經有 vid1 的譯文（使用者正在用），vid2 完全沒有
     bg.store.set('tr:vid1|en', { sents: { h1: '本地的譯文' }, ts: Date.now() });
+    bg.store.set('ask:vid1|en', { answers: { k1: '本地的回答' }, ts: Date.now() });
     bg.store.set('g:alpha', { g: '本地的字義', v: 3, ts: Date.now() });
     bg.route([
       { match: '/rest/v1/gloss_global', status: 200, body: [
@@ -736,6 +755,10 @@ const session = (over = {}) => Object.assign({
       { match: '/rest/v1/translations', status: 200, body: [
         { video_id: 'vid1', lang: 'en', sent_hash: 'h2', text: '雲端的譯文（不該進來）' },
         { video_id: 'vid2', lang: 'en', sent_hash: 'h9', text: '雲端才有的譯文' },
+      ] },
+      { match: '/rest/v1/ask_answers', status: 200, body: [
+        { video_id: 'vid1', lang: 'en', req_hash: 'k2', answer: '雲端的回答（不該進來）' },
+        { video_id: 'vid2', lang: 'en', req_hash: 'k9', answer: '雲端才有的回答' },
       ] },
       { match: '/rest/v1/settings', status: 200, body: [
         { data: { speed: 0.75 }, updated_at: '2026-08-03T00:00:00Z' } ] },
@@ -757,6 +780,11 @@ const session = (over = {}) => Object.assign({
           JSON.stringify(bg.store.get('tr:vid1|en').sents));
     check('本地沒有的影片整部補進來',
           bg.store.get('tr:vid2|en') && bg.store.get('tr:vid2|en').sents.h9 === '雲端才有的譯文');
+    check('提問回答同一套規則（本地有的整部跳過）',
+          JSON.stringify(bg.store.get('ask:vid1|en').answers) === JSON.stringify({ k1: '本地的回答' }),
+          JSON.stringify(bg.store.get('ask:vid1|en').answers));
+    check('提問回答同一套規則（本地沒有的補進來）',
+          bg.store.get('ask:vid2|en') && bg.store.get('ask:vid2|en').answers.k9 === '雲端才有的回答');
     check('單片詞義同一套規則',
           bg.store.get('vid:vid2|en') && bg.store.get('vid:vid2|en').words.zeta === '雲端的');
 
@@ -786,15 +814,21 @@ const session = (over = {}) => Object.assign({
     bg.store.set('g:nuance', { g: '細微差別', v: 3, ts: 1 });
     bg.store.set('vid:vidA|en', { words: { run: '經營', right: '權利' }, v: 3, ts: 1 });
     bg.store.set('tr:vidA|en', { sents: { h1: '第一句', h2: '第二句' }, ts: 1 });
+    bg.store.set('ask:vidA|en', { answers: { k1: '第一則回答' }, ts: 1 });
     // 這幾個不是資料，不能被當成資料送上去
     bg.store.set('vidIndex', ['vid:vidA|en']);
     bg.store.set('syncQueue', []);
 
     bg.route([ok204('/rest/v1/gloss_global'), ok204('/rest/v1/gloss_video'),
-              ok204('/rest/v1/translations')]);
+              ok204('/rest/v1/translations'), ok204('/rest/v1/ask_answers')]);
     const r = await bg.send({ type: 'syncPushAll' });
     check('回報各層的筆數',
-          r.ok && r.words === 2 && r.videoWords === 2 && r.sents === 2, JSON.stringify(r));
+          r.ok && r.words === 2 && r.videoWords === 2 && r.sents === 2 && r.answers === 1,
+          JSON.stringify(r));
+    const aa = JSON.parse(bg.posts('ask_answers')[0].init.body);
+    check('提問回答切得出影片與字幕軌',
+          aa[0].video_id === 'vidA' && aa[0].lang === 'en' && aa[0].req_hash === 'k1',
+          JSON.stringify(aa[0]));
 
     const gg = JSON.parse(bg.posts('gloss_global')[0].init.body);
     check('全域詞義的 word 有把前綴切掉',
@@ -841,6 +875,7 @@ const session = (over = {}) => Object.assign({
       { match: '/rest/v1/gloss_video', status: 200, body: cloud },
       { match: '/rest/v1/gloss_global', status: 200, body: [] },
       { match: '/rest/v1/translations', status: 200, body: [] },
+      { match: '/rest/v1/ask_answers', status: 200, body: [] },
       { match: '/rest/v1/settings', status: 200, body: [] },
       { match: '/rest/v1/loops', status: 200, body: [] },
     ]);
@@ -853,6 +888,40 @@ const session = (over = {}) => Object.assign({
     check('沒空位的有回報', r.videosSkipped === 41, `略過 ${r.videosSkipped} 部`);
     check('LRU 佇列沒有超過上限', (bg.store.get('vidIndex') || []).length === 60,
           String((bg.store.get('vidIndex') || []).length));
+  }
+
+  console.log('\n還沒重跑 schema.sql 的人，其他東西照樣同步');
+  {
+    // ask_answers 是後來才加的表，而 schema 是使用者自己貼進 Supabase SQL Editor
+    // 執行的。少了它就整趟失敗的話，等於「加了一個新功能，把舊功能弄壞了」——
+    // 而使用者看到的只是「還原失敗」，猜不到要去重跑 SQL。
+    const bg = makeBg();
+    bg.route([
+      { match: '/rest/v1/gloss_global', status: 200, body: [
+        { word: 'alpha', gloss: '甲', v: 3 } ] },
+      { match: '/rest/v1/gloss_video', status: 200, body: [] },
+      { match: '/rest/v1/translations', status: 200, body: [] },
+      { match: '/rest/v1/ask_answers', status: 404, body: { message: 'Could not find the table' } },
+      { match: '/rest/v1/settings', status: 200, body: [] },
+      { match: '/rest/v1/loops', status: 200, body: [] },
+    ]);
+    const r = await bg.send({ type: 'syncPull' });
+    check('整趟還是成功', r.ok === true, JSON.stringify(r));
+    check('詞義照樣還原得回來', r.words === 1 && bg.store.has('g:alpha'), JSON.stringify(r));
+    check('回報 askErr（設定頁要據此提示重跑 schema）', Boolean(r.askErr), JSON.stringify(r));
+  }
+  {
+    const bg = makeBg();
+    bg.store.set('g:alpha', { g: '甲', v: 3, ts: 1 });
+    bg.store.set('ask:vidA|en', { answers: { k1: '回答' }, ts: 1 });
+    bg.route([
+      ok204('/rest/v1/gloss_global'), ok204('/rest/v1/gloss_video'),
+      ok204('/rest/v1/translations'),
+      { match: '/rest/v1/ask_answers', status: 404, body: { message: 'Could not find the table' } },
+    ]);
+    const r = await bg.send({ type: 'syncPushAll' });
+    check('整份上傳不因此失敗', r.ok === true && r.words === 1, JSON.stringify(r));
+    check('但有回報 askErr', Boolean(r.askErr), JSON.stringify(r));
   }
 
   console.log('\n被汰換掉的影片，重看時自己從雲端補回來');
@@ -868,6 +937,9 @@ const session = (over = {}) => Object.assign({
       { match: '/rest/v1/translations', status: 200, body: [
         { sent_hash: 'h1', text: '雲端補回來的譯文' },
       ] },
+      { match: '/rest/v1/ask_answers', status: 200, body: [
+        { req_hash: 'k1', answer: '雲端補回來的回答' },
+      ] },
     ]);
     const got = await bg.send({ type: 'videoGet', key: 'OLD|en' });
     check('本地沒有時去雲端要', got.ok && got.entry && got.entry.words.ephemeral === '短暫的',
@@ -878,6 +950,11 @@ const session = (over = {}) => Object.assign({
     const tr = await bg.send({ type: 'transGet', key: 'OLD|en' });
     check('譯文同一套', tr.ok && tr.entry && tr.entry.sents.h1 === '雲端補回來的譯文',
           JSON.stringify(tr));
+
+    const ak = await bg.send({ type: 'askCacheGet', key: 'OLD|en' });
+    check('提問回答同一套', ak.ok && ak.entry && ak.entry.answers.k1 === '雲端補回來的回答',
+          JSON.stringify(ak));
+    check('補回來的回答也寫進本地', bg.store.has('ask:OLD|en'), '沒有寫進本地');
 
     const url = bg.calls.find(c => c.url.includes('gloss_video') && c.url.includes('OLD')).url;
     check('只要這一部，不是整批拉下來',

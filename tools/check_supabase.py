@@ -36,7 +36,7 @@ ENV = ROOT / ".env"
 CONF = ROOT / "extension" / "data" / "supabase.json"
 
 TABLES = ["ask_sessions", "ask_messages", "usage_events", "gloss_global",
-          "gloss_video", "translations", "loops", "settings"]
+          "gloss_video", "translations", "ask_answers", "loops", "settings"]
 
 failures = []
 

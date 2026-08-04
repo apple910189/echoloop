@@ -163,16 +163,19 @@ def main():
                       'ask', 'claude-sonnet-5', 1200, 300, 0.008100);
             insert into translations (user_id, video_id, lang, sent_hash, text)
               values ('{A}', 'dQw4w9WgXcQ', 'en', '9.abc.def', 'A 的譯文');
+            insert into ask_answers (user_id, video_id, lang, req_hash, answer, model)
+              values ('{A}', 'dQw4w9WgXcQ', 'en', '7.aaa.bbb', 'A 的回答', 'claude-sonnet-5');
             insert into settings (user_id, data) values ('{A}', '{{"speed": 0.75}}');
         """)
 
         print("\nA 看得到自己的")
         check("A 的 session", pg.sql(as_a + "select count(*) from ask_sessions"), 1)
         check("A 的 translations", pg.sql(as_a + "select count(*) from translations"), 1)
+        check("A 的 ask_answers", pg.sql(as_a + "select count(*) from ask_answers"), 1)
 
         print("\nB 看不到 A 的（每一張表）")
         for t in ("ask_sessions", "ask_messages", "usage_events", "gloss_global",
-                  "gloss_video", "translations", "loops", "settings"):
+                  "gloss_video", "translations", "ask_answers", "loops", "settings"):
             check(f"B 讀 {t}", pg.sql(as_b + f"select count(*) from {t}"), 0)
 
         print("\nB 動不了 A 的")
