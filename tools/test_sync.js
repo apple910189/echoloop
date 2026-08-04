@@ -776,6 +776,55 @@ const session = (over = {}) => Object.assign({
           JSON.stringify(r));
   }
 
+  console.log('\n整份上傳：接上同步之前累積的東西也要送得上去');
+  {
+    // 同步是「往前看」的：cachePut 只在 API 回了新字時才觸發，而本地已經有的字
+    // 不會再打 API。所以接上雲端之前的整份詞庫永遠不會自己上去 ——
+    // 使用者看到「詞庫是空的」，而同步其實正常在跑。
+    const bg = makeBg();
+    bg.store.set('g:ubiquitous', { g: '無所不在', v: 3, ts: 1 });
+    bg.store.set('g:nuance', { g: '細微差別', v: 3, ts: 1 });
+    bg.store.set('vid:vidA|en', { words: { run: '經營', right: '權利' }, v: 3, ts: 1 });
+    bg.store.set('tr:vidA|en', { sents: { h1: '第一句', h2: '第二句' }, ts: 1 });
+    // 這幾個不是資料，不能被當成資料送上去
+    bg.store.set('vidIndex', ['vid:vidA|en']);
+    bg.store.set('syncQueue', []);
+
+    bg.route([ok204('/rest/v1/gloss_global'), ok204('/rest/v1/gloss_video'),
+              ok204('/rest/v1/translations')]);
+    const r = await bg.send({ type: 'syncPushAll' });
+    check('回報各層的筆數',
+          r.ok && r.words === 2 && r.videoWords === 2 && r.sents === 2, JSON.stringify(r));
+
+    const gg = JSON.parse(bg.posts('gloss_global')[0].init.body);
+    check('全域詞義的 word 有把前綴切掉',
+          gg.some(x => x.word === 'ubiquitous') && !gg.some(x => String(x.word).startsWith('g:')),
+          JSON.stringify(gg.map(x => x.word)));
+    const gv = JSON.parse(bg.posts('gloss_video')[0].init.body);
+    check('單片詞義切得出影片與字幕軌',
+          gv[0].video_id === 'vidA' && gv[0].lang === 'en', JSON.stringify(gv[0]));
+    check('LRU 索引之類的內部鍵沒有被當成資料送上去',
+          !gg.some(x => x.word === 'ndex') && gg.length === 2, JSON.stringify(gg));
+
+    const prefer = bg.posts('gloss_global')[0].init.headers.Prefer;
+    check('用 ignore-duplicates（重複按不會變成第二筆）',
+          /resolution=ignore-duplicates/.test(prefer), prefer);
+  }
+  {
+    const bg = makeBg();
+    bg.store.set('g:alpha', { g: '甲', v: 3, ts: 1 });
+    bg.route([{ match: '/rest/v1/gloss_global', status: 500, body: { msg: 'boom' } }]);
+    const r = await bg.send({ type: 'syncPushAll' });
+    check('中途失敗會回報進度，不假裝成功', r.ok === false && r.words === 0,
+          JSON.stringify(r));
+  }
+  {
+    const bg = makeBg({ signedIn: false });
+    bg.route([]);
+    const r = await bg.send({ type: 'syncPushAll' });
+    check('未登入時回 signedout', r.ok === false && r.code === 'signedout', JSON.stringify(r));
+  }
+
   console.log('\n回填不能把本地既有的擠掉（LRU 只有 60 格，伺服器可能有幾百部）');
   {
     const bg = makeBg();
