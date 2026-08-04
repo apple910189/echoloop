@@ -23,7 +23,6 @@
     seekSec: 5,
     loopA: null,          // A-B 循環的 A 點（秒）
     loopB: null,          // A-B 循環的 B 點（秒）
-    sentenceLoop: null,   // 單句循環 {start, end, index}
     segLoops: [],         // 這部影片存下來的選段循環 [{id, start, end, text}]
     activeSegId: null,    // 正在循環的選段 id
     pick: null,           // 挑字進行中：null | {mode:'seg'|'ask', from: null | {ci, pos, word}}
@@ -381,10 +380,9 @@
     setSeekSec(state.seekSec + delta);
   }
 
-  // ---------- 循環（A-B 與單句共用檢查邏輯） ----------
+  // ---------- 循環（A-B 與選段共用檢查邏輯） ----------
 
   function activeLoop() {
-    if (state.sentenceLoop) return state.sentenceLoop;
     const seg = activeSeg();
     if (seg) return seg;
     if (state.loopA != null && state.loopB != null && state.loopB > state.loopA) {
@@ -417,7 +415,6 @@
   function setLoopA() {
     const video = getVideo();
     if (!video) return;
-    state.sentenceLoop = null;
     state.activeSegId = null;
     state.loopA = video.currentTime;
     if (state.loopB != null && state.loopB <= state.loopA) state.loopB = null;
@@ -427,7 +424,6 @@
   function setLoopB() {
     const video = getVideo();
     if (!video) return;
-    state.sentenceLoop = null;
     state.activeSegId = null;
     state.loopB = video.currentTime;
     if (state.loopA == null || state.loopA >= state.loopB) {
@@ -443,37 +439,14 @@
   function clearLoop(silent) {
     state.loopA = null;
     state.loopB = null;
-    state.sentenceLoop = null;
     state.activeSegId = null;
     afterLoopChange(silent ? null : '清除循環');
-  }
-
-  function toggleSentenceLoop(index) {
-    const cue = state.cues[index];
-    if (!cue) return;
-    if (state.sentenceLoop && state.sentenceLoop.index === index) {
-      state.sentenceLoop = null;
-      afterLoopChange('清除單句循環');
-    } else {
-      state.loopA = null;
-      state.loopB = null;
-      state.activeSegId = null;
-      state.sentenceLoop = { start: cue.start, end: cue.end, index };
-      const video = getVideo();
-      if (video) {
-        video.currentTime = cue.start;
-        video.play();
-      }
-      afterLoopChange('單句循環');
-    }
-    renderCueLoopState();
   }
 
   function afterLoopChange(msg) {
     ensureLoopTicker();
     updateMarkers();
     updatePanel();
-    renderCueLoopState();
     renderSegList();
     if (msg) toast(msg);
   }
@@ -707,7 +680,6 @@
   function activateSeg(id) {
     state.loopA = null;
     state.loopB = null;
-    state.sentenceLoop = null;
     state.activeSegId = id;
     const seg = activeSeg();
     const video = getVideo();
@@ -1111,7 +1083,6 @@
     if (!listNode) return;
     state.cues = [];
     state.activeCueIndex = -1;
-    if (state.sentenceLoop) { state.sentenceLoop = null; ensureLoopTicker(); }
 
     const track = state.tracks[state.trackIndex];
     if (!track) {
@@ -2630,7 +2601,7 @@
   }
 
   // 選段模式下的點擊：吃掉整列的點擊（否則會順便跳播），把座標換算成單字。
-  // 註冊在 capture 階段，才搶得到 ↻ / 譯 這些按鈕自己的 handler。
+  // 註冊在 capture 階段，才搶得到 問 / 譯 這些按鈕自己的 handler。
   function onCueListClickCapture(e) {
     if (!state.pick) return;
     const row = e.target.closest && e.target.closest('.el-cue');
@@ -3015,11 +2986,11 @@
       const row = el('div', 'el-cue');
       row.dataset.index = String(i);
 
-      const loopBtn = el('button', 'el-btn el-cue-loop', '↻');
-      loopBtn.title = '循環播放這一句';
-      loopBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        toggleSentenceLoop(i);
+      const askBtn = el('button', 'el-btn el-cue-ask', '問');
+      askBtn.title = '直接請 AI 解釋這一句（會呼叫 API）';
+      askBtn.addEventListener('click', (e) => {
+        e.stopPropagation();      // 不要順便跳播
+        askCue(i);
       });
 
       const trBtn = el('button', 'el-btn el-cue-tr', '譯');
@@ -3032,7 +3003,7 @@
       const time = el('span', 'el-cue-time', fmtTime(cue.start));
       const text = el('span', 'el-cue-text', cue.text);
 
-      row.append(loopBtn, trBtn, time, text);
+      row.append(askBtn, trBtn, time, text);
       row.addEventListener('click', (e) => {
         copyOnCueClick(e, row, cue);
         const video = getVideo();
@@ -3043,20 +3014,9 @@
       frag.appendChild(row);
     });
     listNode.appendChild(frag);
-    renderCueLoopState();
     updatePickUI();
     markTranslatedRows();
     updateTransAllBtn();
-  }
-
-  function renderCueLoopState() {
-    const listNode = document.getElementById('el-cue-list');
-    if (!listNode) return;
-    listNode.querySelectorAll('.el-cue-looping').forEach(n => n.classList.remove('el-cue-looping'));
-    if (state.sentenceLoop) {
-      const row = listNode.querySelector(`.el-cue[data-index="${state.sentenceLoop.index}"]`);
-      if (row) row.classList.add('el-cue-looping');
-    }
   }
 
   // 存起來的片段平常只佔一條細橫條，滑鼠移過去才展開。
@@ -3175,8 +3135,10 @@
     historyErr: '',
   };
 
+  const ASK_EXPLAIN = '請解釋所選內容的意思。';
+
   const ASK_SUGGESTIONS = [
-    ['解釋', '請解釋所選內容的意思。'],
+    ['解釋', ASK_EXPLAIN],
     ['翻譯', '請把所選內容翻成自然的繁體中文。'],
     ['俚語／背景', '所選內容裡有沒有俚語、雙關或文化背景？請說明。'],
     ['文法', '請拆解所選內容的文法結構。'],
@@ -3388,6 +3350,20 @@
     } else if (state.pick && state.pick.mode === 'ask') {
       cancelPick(null);
     }
+  }
+
+  // 字幕列上的「問」：一鍵把整句丟給 AI 解釋，不必先圈字也不必打字。
+  //
+  // 這個位置本來是「循環播放這一句」。拿掉它是因為精聽卡住的時候，重播十次
+  // 聽到的還是同一句 —— 真正需要的是有人解釋，而解釋這件事原本要走「按 AI 提問
+  // →點兩個字圈範圍→挑建議問句」三步。整句是最常見的情況，值得縮成一次點擊。
+  //
+  // 圈字那條路留著（`startPick('ask')`）：只想問半句話裡的某個片語時還是得用它。
+  function askCue(index) {
+    const cue = state.cues[index];
+    if (!cue) return;
+    setAskContext({ text: cue.text, start: cue.start, end: cue.end, ci: index, cj: index });
+    sendAsk(ASK_EXPLAIN);
   }
 
   // 按鈕與快捷鍵的入口：開視窗，並直接進入挑字模式 —— 使用者按「AI 提問」
@@ -4255,9 +4231,7 @@
     const loopStatus = document.getElementById('el-loop-status');
     if (loopStatus) {
       const seg = activeSeg();
-      if (state.sentenceLoop) {
-        loopStatus.textContent = '單句中';
-      } else if (seg) {
+      if (seg) {
         loopStatus.textContent = `${fmtTime(seg.start)}–${fmtTime(seg.end)}`;
       } else if (state.loopA != null && state.loopB != null) {
         loopStatus.textContent = `${fmtTime(state.loopA)}–${fmtTime(state.loopB)}`;
@@ -4535,6 +4509,6 @@
   // 變貴或默默答歪，這種東西一定要有測試守著本體（而不是測一份複製品）。
   window.__echoloop = {
     state, loadCues, setSpeed, togglePanel, collapsePanel, setEnabled, debugKeys,
-    readUsage, recordUsage, askContextBlock, askState, PRICES, ASK_MODELS,
+    readUsage, recordUsage, askContextBlock, askState, askCue, PRICES, ASK_MODELS,
   };
 })();

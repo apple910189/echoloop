@@ -488,17 +488,7 @@
   background: rgba(62, 166, 255, 0.18);
 }
 
-.el-cue-looping {
-  background: rgba(62, 166, 255, 0.3);
-}
-
-.el-cue-looping .el-cue-loop {
-  background: #3ea6ff;
-  color: #111;
-  border-color: #3ea6ff;
-}
-
-.el-cue-loop {
+.el-cue-ask {
   flex-shrink: 0;
   padding: 0 6px;
   font-size: 12px;
@@ -913,7 +903,7 @@
   font-size: 15px;
 }
 
-#el-sidebar.el-mobile .el-cue-loop,
+#el-sidebar.el-mobile .el-cue-ask,
 #el-sidebar.el-mobile .el-cue-tr {
   min-height: 32px;
   min-width: 40px;
