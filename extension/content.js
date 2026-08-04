@@ -94,7 +94,28 @@
         askPos: state.askPos,
         askModel: state.askModel,
       }));
+      // 這台機器上這份設定最後改動的時間。雲端那份帶 updated_at，
+      // 兩邊比大小決定誰贏 —— 少了這一行就沒有東西可以比，回填會無條件蓋掉本地。
+      localStorage.setItem(STORAGE_KEY + '-at', String(Date.now()));
     } catch (e) { /* ignore */ }
+    queueSettingsPush();
+  }
+
+  // 設定會連續變動（拖曳面板時每放開一次就存一次），每次都推等於灌爆佇列。
+  // 併成一筆延後送 —— 佇列本來就用同一個 id 去重，只留最後的狀態。
+  let settingsPushTimer = null;
+  function queueSettingsPush() {
+    clearTimeout(settingsPushTimer);
+    settingsPushTimer = setTimeout(() => {
+      let data = null;
+      try { data = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null'); } catch (e) { return; }
+      if (!data) return;
+      cloudPush([{
+        id: 'settings',
+        table: 'settings',
+        row: { data, updated_at: new Date().toISOString() },
+      }]);
+    }, 1500);
   }
 
   // 存起來的座標可能是舊版留下的殘缺物件，缺 left/top 就當沒設定
@@ -497,6 +518,70 @@
       for (const k of keys.slice(0, SEG_MAX_VIDEOS)) trimmed[k] = all[k];
       localStorage.setItem(SEG_KEY, JSON.stringify(trimmed));
     } catch (e) { /* ignore */ }
+
+    // 只推這部影片的。刪掉的那些不會從雲端消失 —— 回填時只補「本地完全沒有
+    // 這部影片」的情況，所以刪掉的不會在這台機器上復活；換一台新機器則會
+    // 拿到刪除前的版本。要真正處理刪除得做墓碑機制，那個複雜度換不到什麼。
+    cloudPush(state.segLoops.map(s => ({
+      id: `lp:${vid}:${s.id}`,
+      table: 'loops',
+      row: {
+        video_id: vid,
+        client_id: String(s.id),
+        start_s: s.start,
+        end_s: s.end,
+        text: s.text || null,
+        created_at: new Date().toISOString(),
+      },
+    })));
+  }
+
+  // 開頁時把雲端拉下來的設定與選段合併進來。這兩樣住在 youtube.com 的
+  // localStorage，service worker 碰不到，所以只能由這一側自己決定怎麼合。
+  //
+  // 設定用 updated_at 後寫贏（設定沒有合併的語意，兩台機器不同就是要挑一個）；
+  // 選段只補「本地完全沒有這部影片」的情況，理由同 saveSegLoops 的說明。
+  async function pullLocalState() {
+    if (glossState.hasBridge !== true) return;
+    const res = await callBridge({ type: 'pulledState' }, CLOUD_TIMEOUT_MS);
+    const pulled = res && res.ok && res.state;
+    if (!pulled) return;
+
+    if (pulled.settings && pulled.settings.data) {
+      let mine = 0;
+      try {
+        mine = Number(localStorage.getItem(STORAGE_KEY + '-at') || 0);
+      } catch (e) { /* 當成沒有 */ }
+      const theirs = Date.parse(pulled.settings.updated_at || '') || 0;
+      if (theirs > mine) {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(pulled.settings.data));
+          localStorage.setItem(STORAGE_KEY + '-at', String(theirs));
+          loadSettings();
+        } catch (e) { /* ignore */ }
+      }
+    }
+
+    if (Array.isArray(pulled.loops) && pulled.loops.length) {
+      const all = readAllSegs();
+      let added = 0;
+      const byVideo = new Map();
+      for (const r of pulled.loops) {
+        if (!byVideo.has(r.video_id)) byVideo.set(r.video_id, []);
+        byVideo.get(r.video_id).push({
+          id: r.client_id, start: r.start_s, end: r.end_s, text: r.text || '',
+        });
+      }
+      for (const [vid, loops] of byVideo) {
+        if (all[vid] && Array.isArray(all[vid].loops) && all[vid].loops.length) continue;
+        all[vid] = { ts: Date.now(), loops };
+        added += loops.length;
+      }
+      if (added) {
+        try { localStorage.setItem(SEG_KEY, JSON.stringify(all)); } catch (e) { /* ignore */ }
+        loadSegLoops();
+      }
+    }
   }
 
   function activeSeg() {
@@ -4375,6 +4460,11 @@
     document.addEventListener('yt-navigate-finish', onNavigate);
   }
   initPage();
+
+  // 雲端拉下來的設定與選段，開頁時合併一次。放在 initPage 之後而不是之前：
+  // 探測橋接要好幾秒，擋在前面等於每次開 YouTube 都晚幾秒才有面板，
+  // 而這件事晚一點做完全沒差（合併完會自己重畫）。
+  probeBridge().then(() => pullLocalState()).catch(() => {});
 
   // 給 background（工具列圖示）呼叫：停用中 → 重新啟用；啟用中 → 開關面板
   window.__echoloopTogglePanel = () => {

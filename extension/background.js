@@ -466,7 +466,27 @@ async function cachePut(entries) {
   }
   const n = Object.keys(obj).length;
   if (n) await chrome.storage.local.set(obj);
+
+  // 本地寫完才排隊。**排隊要等**（那只是一次 storage 寫入），沖出去不等 ——
+  // 不等排隊的話，service worker 若在這一瞬間被回收，這批東西就從沒進過佇列，
+  // 之後任何一次補送都救不回來。
+  await syncEnqueueAndFlush(entries
+    .filter(e => e && e.word && e.g)
+    .map(e => ({
+      id: `gg:${e.word}`,
+      table: 'gloss_global',
+      row: { word: e.word, gloss: e.g, v: e.v || 0, updated_at: new Date(ts).toISOString() },
+    })));
   return n;
+}
+
+// 本地的快取鍵是 `${videoId}|${languageCode}`（見 content.js 的 videoCacheKey）。
+// videoId 不含 '|'，所以切第一個就對。
+function splitVideoKey(key) {
+  const i = String(key).indexOf('|');
+  return i < 0
+    ? { video_id: String(key), lang: '' }
+    : { video_id: key.slice(0, i), lang: key.slice(i + 1) };
 }
 
 // 讀寫都算「用過」。只看寫入的話，反覆重看的影片會因為不再寫入而被汰換掉，
@@ -498,8 +518,27 @@ async function videoGet(key) {
 
 async function videoPut(key, words, v) {
   const k = VIDEO_PREFIX + key;
-  await chrome.storage.local.set({ [k]: { words, v: v || 0, ts: Date.now() } });
+  // content.js 每次傳的是整份 words，不是這次新增的那幾個。全部排進佇列的話，
+  // 每查一個新字就等於重送整部影片的詞庫 —— 一部片幾百個字，佇列很快就滿。
+  // 所以先讀舊的比對，只送真正變動的。
+  const got = await chrome.storage.local.get(k);
+  const before = (got[k] && got[k].words) || {};
+  const ts = Date.now();
+  await chrome.storage.local.set({ [k]: { words, v: v || 0, ts } });
   await touchVideo(k);
+
+  const { video_id, lang } = splitVideoKey(key);
+  const iso = new Date(ts).toISOString();
+  const items = [];
+  for (const [word, gloss] of Object.entries(words)) {
+    if (!gloss || before[word] === gloss) continue;
+    items.push({
+      id: `gv:${key}:${word}`,
+      table: 'gloss_video',
+      row: { video_id, lang, word, gloss, v: v || 0, updated_at: iso },
+    });
+  }
+  await syncEnqueueAndFlush(items);
   return Object.keys(words).length;
 }
 
@@ -521,8 +560,21 @@ async function transPut(key, sents) {
   const k = TRANS_PREFIX + key;
   const got = await chrome.storage.local.get(k);
   const merged = Object.assign({}, got[k]?.sents || {}, sents);
-  await chrome.storage.local.set({ [k]: { sents: merged, ts: Date.now() } });
+  const ts = Date.now();
+  await chrome.storage.local.set({ [k]: { sents: merged, ts } });
   await touchLru(TRANS_INDEX_KEY, k);
+
+  // sents 本身就是這次新翻的那幾句（單句一則、批次一次 25 則），
+  // 不像 videoPut 會收到整份，所以直接排隊不必比對
+  const { video_id, lang } = splitVideoKey(key);
+  const iso = new Date(ts).toISOString();
+  await syncEnqueueAndFlush(Object.entries(sents)
+    .filter(([, text]) => text)
+    .map(([sent_hash, text]) => ({
+      id: `tr:${key}:${sent_hash}`,
+      table: 'translations',
+      row: { video_id, lang, sent_hash, text, created_at: iso },
+    })));
   return Object.keys(merged).length;
 }
 
@@ -904,6 +956,106 @@ function syncEnqueueAndFlush(items) {
 chrome.runtime.onStartup?.addListener(() => { syncFlush(); });
 chrome.runtime.onInstalled?.addListener(() => { syncFlush(); });
 
+// ---------- 從雲端回填 ----------
+//
+// 用途只有兩個：換一台新裝置，以及被 LRU 汰換掉的影片（本地只留 60 部，
+// 伺服器留全部）。
+//
+// 合併規則刻意保守：**只補完全空的那部影片**，已經有本地資料的一律不動。
+// 逐列合併聽起來更聰明，但那樣「手動清掉某部影片的譯文」（transDel，使用者的
+// 意思是想重翻）下次回填就會把它救回來。要正確處理那件事得做墓碑機制，
+// 而墓碑要能同步、要能過期，複雜度遠超過它換來的東西。
+//
+// 全域詞義沒有這個問題（沒有任何刪除路徑），所以逐字合併，本地優先。
+
+const PULL_LIMIT = 5000;
+
+async function syncPull() {
+  const sb = supa();
+  if (!sb) return { ok: false, code: 'noconfig' };
+  const session = await sb.getSession();
+  if (!session) return { ok: false, code: 'signedout' };
+
+  const stats = { words: 0, videos: 0, videoWords: 0, transVideos: 0, sents: 0 };
+
+  // ---- 全域詞義：逐字合併，本地已有的不覆蓋 ----
+  const gg = await sb.sbFetch(`gloss_global?select=word,gloss,v&limit=${PULL_LIMIT}`);
+  if (!gg.ok) return gg;
+  const rows = gg.data || [];
+  if (rows.length) {
+    const keys = rows.map(r => CACHE_PREFIX + r.word);
+    const have = await chrome.storage.local.get(keys);
+    const obj = {};
+    const ts = Date.now();
+    for (const r of rows) {
+      const k = CACHE_PREFIX + r.word;
+      if (have[k] && have[k].g) continue;          // 本地已有 → 不動
+      if (!r.word || !r.gloss) continue;
+      obj[k] = { g: r.gloss, v: r.v || 0, ts };
+    }
+    stats.words = Object.keys(obj).length;
+    if (stats.words) await chrome.storage.local.set(obj);
+  }
+
+  // ---- 單片詞義：整部影片為單位 ----
+  const gv = await sb.sbFetch('gloss_video?select=video_id,lang,word,gloss,v'
+    + `&order=updated_at.desc&limit=${PULL_LIMIT}`);
+  if (!gv.ok) return gv;
+  const byVideo = new Map();
+  for (const r of (gv.data || [])) {
+    const key = `${r.video_id}|${r.lang || ''}`;
+    if (!byVideo.has(key)) byVideo.set(key, { words: {}, v: r.v || 0 });
+    byVideo.get(key).words[r.word] = r.gloss;
+  }
+  for (const [key, rec] of byVideo) {
+    const k = VIDEO_PREFIX + key;
+    const got = await chrome.storage.local.get(k);
+    if (got[k] && got[k].words && Object.keys(got[k].words).length) continue;   // 有就跳過
+    await chrome.storage.local.set({ [k]: { words: rec.words, v: rec.v, ts: Date.now() } });
+    await touchVideo(k);
+    stats.videos += 1;
+    stats.videoWords += Object.keys(rec.words).length;
+  }
+
+  // ---- 翻譯：同上 ----
+  const tr = await sb.sbFetch('translations?select=video_id,lang,sent_hash,text'
+    + `&order=created_at.desc&limit=${PULL_LIMIT}`);
+  if (!tr.ok) return tr;
+  const transByVideo = new Map();
+  for (const r of (tr.data || [])) {
+    const key = `${r.video_id}|${r.lang || ''}`;
+    if (!transByVideo.has(key)) transByVideo.set(key, {});
+    transByVideo.get(key)[r.sent_hash] = r.text;
+  }
+  for (const [key, sents] of transByVideo) {
+    const k = TRANS_PREFIX + key;
+    const got = await chrome.storage.local.get(k);
+    if (got[k] && got[k].sents && Object.keys(got[k].sents).length) continue;
+    await chrome.storage.local.set({ [k]: { sents, ts: Date.now() } });
+    await touchLru(TRANS_INDEX_KEY, k);
+    stats.transVideos += 1;
+    stats.sents += Object.keys(sents).length;
+  }
+
+  // ---- 設定與選段：存在中繼區，等 content.js 來拿 ----
+  //
+  // 它們住在 youtube.com 的 localStorage，service worker 碰不到。所以這裡只負責
+  // 拉下來放著，實際的合併由 content.js 在載入時決定（見 pullLocalState）。
+  const [settings, loops] = await Promise.all([
+    sb.sbFetch('settings?select=data,updated_at&limit=1'),
+    sb.sbFetch('loops?select=video_id,client_id,start_s,end_s,text&limit=2000'),
+  ]);
+  await chrome.storage.local.set({
+    pulledState: {
+      at: new Date().toISOString(),
+      settings: (settings.ok && (settings.data || [])[0]) || null,
+      loops: (loops.ok && loops.data) || [],
+    },
+  });
+
+  return { ok: true, ...stats };
+}
+
 // ---------- 提問紀錄的讀取 ----------
 //
 // 只開放這兩個具名操作，不開放任意查詢（見本節開頭的說明）。
@@ -1014,6 +1166,21 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
   if (msg.type === 'syncFlush') {
     syncFlush().then(sendResponse);
+    return true;
+  }
+
+  if (msg.type === 'syncPull') {
+    syncPull().then(sendResponse)
+      .catch(e => sendResponse({ ok: false, code: 'internal', error: String(e && e.message || e) }));
+    return true;
+  }
+
+  // content.js 來拿 syncPull 放在中繼區的設定與選段（那兩樣住在頁面的
+  // localStorage，service worker 碰不到，只能由頁面那側自己合併）
+  if (msg.type === 'pulledState') {
+    chrome.storage.local.get('pulledState')
+      .then(got => sendResponse({ ok: true, state: got.pulledState || null }))
+      .catch(e => sendResponse({ ok: false, code: 'storage', error: String(e && e.message || e) }));
     return true;
   }
 

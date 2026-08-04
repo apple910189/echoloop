@@ -101,6 +101,9 @@
     if (r.ok) {
       say('signin-msg', '', '');
       await render();
+      // 剛登入的那一刻正是「這台機器可能什麼都沒有」的時候，自己拉一次比較合理。
+      // 安靜模式：失敗不彈錯誤 —— 使用者剛完成的動作是登入，那件事成功了。
+      pull(true);
       return;
     }
 
@@ -116,6 +119,31 @@
 
     say('signin-msg', (r.error || '登入失敗') + (hint ? '\n' + hint : ''), 'err');
   });
+
+  async function pull(quiet) {
+    $('pull').disabled = true;
+    if (!quiet) say('account-msg', '還原中…');
+    let res = null;
+    try {
+      res = await chrome.runtime.sendMessage({ type: 'syncPull' });
+    } catch (e) {
+      res = { ok: false, error: String(e && e.message || e) };
+    }
+    $('pull').disabled = false;
+
+    if (res && res.ok) {
+      const bits = [];
+      if (res.words) bits.push(`${res.words} 個字`);
+      if (res.videos) bits.push(`${res.videos} 部影片的詞義（${res.videoWords} 個字）`);
+      if (res.transVideos) bits.push(`${res.transVideos} 部影片的譯文（${res.sents} 句）`);
+      say('account-msg', bits.length ? '已還原 ' + bits.join('、') + '。'
+        : '本地都有了，沒有需要補的。', 'ok');
+    } else if (!quiet) {
+      say('account-msg', '還原失敗：' + ((res && (res.error || res.code)) || '未知原因'), 'err');
+    }
+  }
+
+  $('pull').addEventListener('click', () => pull(false));
 
   $('signout').addEventListener('click', async () => {
     $('signout').disabled = true;
