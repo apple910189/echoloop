@@ -136,8 +136,14 @@
       if (res.words) bits.push(`${res.words} 個字`);
       if (res.videos) bits.push(`${res.videos} 部影片的詞義（${res.videoWords} 個字）`);
       if (res.transVideos) bits.push(`${res.transVideos} 部影片的譯文（${res.sents} 句）`);
-      say('account-msg', bits.length ? '已還原 ' + bits.join('、') + '。'
-        : '本地都有了，沒有需要補的。', 'ok');
+      if (res.askVideos) bits.push(`${res.askVideos} 部影片的提問回答（${res.answers} 則）`);
+      // ask_answers 是後來才加的表。還沒重跑 schema.sql 的人，其他東西都還原得
+      // 回來，只有回答那一層拿不到 —— 那需要一句話講清楚，不然下次問同一句
+      // 又付一次錢，而畫面上什麼都沒說。
+      const askNote = res.askErr
+        ? '\n（提問回答沒還原到：請到 Supabase SQL Editor 重跑一次 supabase/schema.sql）' : '';
+      say('account-msg', (bits.length ? '已還原 ' + bits.join('、') + '。'
+        : '本地都有了，沒有需要補的。') + askNote, res.askErr ? 'err' : 'ok');
     } else if (!quiet) {
       say('account-msg', '還原失敗：' + ((res && (res.error || res.code)) || '未知原因'), 'err');
     }
@@ -161,12 +167,16 @@
       if (res.words) bits.push(`${res.words} 個跨影片詞義`);
       if (res.videoWords) bits.push(`${res.videoWords} 個單片詞義`);
       if (res.sents) bits.push(`${res.sents} 句譯文`);
-      say('account-msg', bits.length ? '已上傳 ' + bits.join('、') + '。'
-        : '這台裝置本來就沒有詞庫或譯文可以上傳。', 'ok');
+      if (res.answers) bits.push(`${res.answers} 則提問回答`);
+      const askNote = res.askErr
+        ? '\n（提問回答沒上傳：請到 Supabase SQL Editor 重跑一次 supabase/schema.sql）' : '';
+      say('account-msg', (bits.length ? '已上傳 ' + bits.join('、') + '。'
+        : '這台裝置本來就沒有詞庫、譯文或回答可以上傳。') + askNote,
+        res.askErr ? 'err' : 'ok');
     } else {
       // 中途失敗會回報已經送出多少 —— 重跑會接著做，不會重複計算
-      const done = res && (res.words || res.videoWords || res.sents)
-        ? `（已送出 ${res.words || 0}/${res.videoWords || 0}/${res.sents || 0}）` : '';
+      const done = res && (res.words || res.videoWords || res.sents || res.answers)
+        ? `（已送出 ${res.words || 0}/${res.videoWords || 0}/${res.sents || 0}/${res.answers || 0}）` : '';
       say('account-msg', '上傳失敗：' + ((res && (res.error || res.code)) || '未知原因')
         + done + '\n再按一次會從沒送完的地方接著做。', 'err');
     }
