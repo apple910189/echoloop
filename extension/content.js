@@ -37,6 +37,7 @@
     panelHidden: false,   // 工具列圖示的整體隱藏（連 EL 圓鈕一起收掉）
     panelCollapsed: false,// 標題列眼睛鈕的收合：面板縮成一顆 EL 圓鈕
     panelPos: null,       // {left, top}，null 表示用預設右下角
+    panelSize: null,      // 拉過角之後的 {width, height}，null 表示內容撐開的自動大小
     miniPos: null,        // EL 圓鈕的位置（收合當下眼睛鈕所在的位置）
     sidebarPos: null,     // 字幕視窗被拖離右側後的 {left, top, width, height}
     sidebarWidth: null,   // 貼齊右側時的寬度（左緣把手調的）
@@ -67,6 +68,7 @@
       // 白名單過濾：舊設定可能存著已經下架的模型名，那會讓每次提問都 404
       if (ASK_MODELS.some(m => m.id === s.askModel)) state.askModel = s.askModel;
       if (isPoint(s.panelPos)) state.panelPos = s.panelPos;
+      if (isSize(s.panelSize)) state.panelSize = s.panelSize;
       if (isPoint(s.miniPos)) state.miniPos = s.miniPos;
       if (isPoint(s.sidebarPos)) state.sidebarPos = s.sidebarPos;
       if (typeof s.sidebarWidth === 'number') state.sidebarWidth = s.sidebarWidth;
@@ -84,6 +86,7 @@
         panelHidden: state.panelHidden,
         panelCollapsed: state.panelCollapsed,
         panelPos: state.panelPos,
+        panelSize: state.panelSize,
         miniPos: state.miniPos,
         sidebarPos: state.sidebarPos,
         sidebarWidth: state.sidebarWidth,
@@ -120,6 +123,13 @@
   // 存起來的座標可能是舊版留下的殘缺物件，缺 left/top 就當沒設定
   function isPoint(p) {
     return Boolean(p) && typeof p.left === 'number' && typeof p.top === 'number';
+  }
+
+  // 尺寸同理，而且 0 要當成沒設定 —— 元素隱藏時量到的就是 0，
+  // 存進來的話下次開頁面板會是一條看不見的線
+  function isSize(s) {
+    return Boolean(s) && typeof s.width === 'number' && typeof s.height === 'number'
+      && s.width > 0 && s.height > 0;
   }
 
   // ---------- 小工具 ----------
@@ -2894,8 +2904,15 @@
         if (e.target.closest('button, select, input, label')) return;
         dockSidebar(sidebar);
       });
+      // 浮動之後四個角都能拉；貼齊右側時 guard 擋掉（那時寬度走左緣把手）
+      makeResizable(sidebar, {
+        minW: SIDEBAR_MIN_W,
+        minH: SIDEBAR_MIN_H,
+        guard: (node) => node.classList.contains('el-floating'),
+        onDone: saveSidebarBox,
+      });
       applySidebarBox(sidebar);
-      // 浮動後可用右下角拉把手改大小，尺寸跟位置一起記住
+      // 尺寸跟位置一起記住
       let sizeTimer = null;
       new ResizeObserver(() => {
         clearTimeout(sizeTimer);
@@ -2937,7 +2954,9 @@
     toast('字幕已回到右側');
   }
 
+  // 與 content.css 的 .el-sidebar.el-floating min-width/min-height 同步
   const SIDEBAR_MIN_W = 240;
+  const SIDEBAR_MIN_H = 160;
 
   function sidebarMaxWidth() {
     return Math.max(SIDEBAR_MIN_W, Math.min(900, window.innerWidth - 120));
@@ -3629,6 +3648,7 @@
 
     if (!IS_MOBILE_YT) {
       makeDraggable(box, header, { onDrop: saveAskBox });
+      makeResizable(box, { minW: ASK_MIN_W, minH: ASK_MIN_H, onDone: saveAskBox });
       applyAskBox(box);
       let sizeTimer = null;
       new ResizeObserver(() => {
@@ -3640,6 +3660,10 @@
     renderAsk();
     updateUsageLabel();
   }
+
+  // 與 content.css 的 .el-ask min-width/min-height 同步
+  const ASK_MIN_W = 260;
+  const ASK_MIN_H = 220;
 
   function applyAskBox(box) {
     const saved = state.askPos;
@@ -4131,7 +4155,12 @@
     btns.append(powerBtn, hideBtn);
     header.append(title, btns);
 
-    panel.append(header, speedRow, seekRow, loopRow, subRow, glossRow, statusRow, cacheRow);
+    // 標題列以外的內容包一層：面板被拉小的時候捲的是這一層，不是面板本身。
+    // 直接讓面板自己捲的話，捲軸會壓在最右緣與最下緣，也就是壓在三個拉大小的
+    // 把手上 —— 面板一縮小就只剩左上角拉得動，等於自己把自己鎖住。
+    const body = el('div', 'el-panel-body');
+    body.append(speedRow, seekRow, loopRow, subRow, glossRow, statusRow, cacheRow);
+    panel.append(header, body);
     document.body.appendChild(panel);
     updateUsageLabel();
     updateGlossButtons();
@@ -4149,7 +4178,15 @@
           saveSettings();
         },
       });
-      applyPanelPos(panel);
+      // 面板本來是內容撐開的固定大小。字級調大或視窗很小的時候它會擋住播放器，
+      // 所以四個角也能拉；雙擊角落回到自動大小（拉過頭了不必自己慢慢喬回去）。
+      makeResizable(panel, {
+        minW: PANEL_MIN_W,
+        minH: PANEL_MIN_H,
+        onDone: savePanelBox,
+        onReset: resetPanelSize,
+      });
+      applyPanelBox(panel);
       // 圓鈕位置只有在面板還看得見時量得到，所以趁隱藏之前先補上
       if (!state.miniPos) state.miniPos = miniAnchor(panel);
     }
@@ -4205,6 +4242,9 @@
     };
   }
 
+  const PANEL_MIN_W = 180;   // 與 content.css 的 #el-panel min-width/min-height 同步
+  const PANEL_MIN_H = 90;
+
   function applyPanelPos(panel) {
     if (!state.panelPos) return;
     const p = clampPos(state.panelPos, panel.offsetWidth);
@@ -4212,6 +4252,35 @@
     panel.style.top = `${p.top}px`;
     panel.style.right = 'auto';
     panel.style.bottom = 'auto';
+  }
+
+  // 尺寸要在位置之前套用：clampPos 會拿面板寬度去夾，寬度還沒改的話夾的是舊的
+  function applyPanelBox(panel) {
+    const size = state.panelSize;
+    if (size) {
+      panel.style.width = `${clamp(size.width, PANEL_MIN_W, window.innerWidth)}px`;
+      panel.style.height = `${clamp(size.height, PANEL_MIN_H, window.innerHeight)}px`;
+    }
+    applyPanelPos(panel);
+  }
+
+  function savePanelBox(panel) {
+    const r = panel.getBoundingClientRect();
+    if (!r.width || !r.height) return;   // 收合／隱藏時量到的是 0，別把記住的尺寸洗掉
+    state.panelPos = { left: r.left, top: r.top };
+    state.panelSize = { width: r.width, height: r.height };
+    state.miniPos = miniAnchor(panel);   // 眼睛鈕跟著右上角走，圓鈕位置也要重算
+    saveSettings();
+  }
+
+  // 回到內容撐開的大小：把 inline 的寬高拿掉就好，CSS 那邊本來就沒有給尺寸
+  function resetPanelSize(panel) {
+    panel.style.removeProperty('width');
+    panel.style.removeProperty('height');
+    state.panelSize = null;
+    state.miniPos = miniAnchor(panel);
+    saveSettings();
+    toast('面板已回到自動大小');
   }
 
   // onGrab 在量尺寸之前跑（字幕視窗要先切成浮動視窗），
@@ -4257,6 +4326,82 @@
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
     });
+  }
+
+  // ---------- 四角拉大小 ----------
+  //
+  // 原本三個視窗都靠 CSS 的 resize: both，那只有右下角一顆角。視窗被拖到畫面
+  // 左半邊或上半邊時，要放大就得先把它整個搬到右下再拉，拉完再搬回來。CSS 沒有
+  // 「四角 resize」，所以四個角各放一個把手，幾何自己算。
+
+  const RZ_CORNERS = ['nw', 'ne', 'sw', 'se'];
+
+  // 純幾何，沒有 DOM：由拖的是哪個角、起始矩形、滑鼠位移，算出新的矩形。
+  // 往西／北拉時左上角要跟著跑（寬高變多少，left/top 就反向補多少），否則
+  // 拉左邊會變成「右邊在動」。上限用視埠邊界收住：往外拉不會把標題列拖出畫面。
+  function resizeBox(corner, start, dx, dy, min, view) {
+    const north = corner[0] === 'n';
+    const west = corner[1] === 'w';
+    // Math.max 不能省：視窗有一半在畫面外時，算出來的上限會小於下限，
+    // 那樣 clamp 會回傳上限 —— 也就是把視窗縮到比最小尺寸還小。
+    const maxW = Math.max(min.w, west ? start.left + start.width : view.width - start.left);
+    const maxH = Math.max(min.h, north ? start.top + start.height : view.height - start.top);
+    const width = clamp(west ? start.width - dx : start.width + dx, min.w, maxW);
+    const height = clamp(north ? start.height - dy : start.height + dy, min.h, maxH);
+    return {
+      left: west ? start.left + start.width - width : start.left,
+      top: north ? start.top + start.height - height : start.top,
+      width,
+      height,
+    };
+  }
+
+  // 在視窗四角加上把手。guard 回 false 就當沒有把手（字幕欄貼齊右側時），
+  // onDone 由呼叫端決定要記住什麼，onReset 給雙擊用（面板回到內容撐開的大小）。
+  function makeResizable(node, { minW, minH, guard, onDone, onReset } = {}) {
+    for (const corner of RZ_CORNERS) {
+      const handle = el('div', `el-rz el-rz-${corner}`);
+      handle.title = onReset ? '拖曳調整大小（雙擊回到自動大小）' : '拖曳調整大小';
+      handle.addEventListener('pointerdown', (e) => {
+        if (guard && !guard(node)) return;
+        onResizeDown(e, node, corner, { minW, minH, onDone });
+      });
+      if (onReset) handle.addEventListener('dblclick', () => onReset(node));
+      node.appendChild(handle);
+    }
+  }
+
+  function onResizeDown(e, node, corner, { minW, minH, onDone }) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();   // 把手可能疊在標題列上，別讓拖曳也一起啟動
+    const r = node.getBoundingClientRect();
+    const start = { left: r.left, top: r.top, width: r.width, height: r.height };
+    const min = { w: minW, h: minH };
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const apply = (box) => {
+      node.style.left = `${box.left}px`;
+      node.style.top = `${box.top}px`;
+      node.style.right = 'auto';
+      node.style.bottom = 'auto';
+      node.style.width = `${box.width}px`;
+      node.style.height = `${box.height}px`;
+    };
+    // 先把現況寫成 left/top/width/height。面板預設是靠 right/bottom 定位的，
+    // 不先換過來的話，往西北拉時 left 與 right 會同時生效，寬度加倍亂跳。
+    apply(start);
+    const onMove = (ev) => {
+      apply(resizeBox(corner, start, ev.clientX - startX, ev.clientY - startY, min,
+        { width: window.innerWidth, height: window.innerHeight }));
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      if (onDone) onDone(node);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
   }
 
   // 停用/啟用整個外掛。停用時所有行為回到 YouTube 原生；設定保留，重新啟用即恢復。
@@ -4650,7 +4795,7 @@
     resizeTimer = setTimeout(() => {
       if (IS_MOBILE_YT) return;
       const panel = document.getElementById('el-panel');
-      if (panel && panel.style.display !== 'none') applyPanelPos(panel);
+      if (panel && panel.style.display !== 'none') applyPanelBox(panel);
       const sidebar = document.getElementById('el-sidebar');
       if (sidebar && sidebar.classList.contains('el-floating')) applySidebarBox(sidebar);
       else if (sidebar) applyDockedWidth(sidebar);

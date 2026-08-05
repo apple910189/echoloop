@@ -19,6 +19,89 @@
   gap: 6px;
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.4);
   user-select: none;
+  /* 沒有 inline width/height 時仍是內容撐開的自動大小；拉過角之後才變成固定尺寸，
+     所以下面這幾條只有拉小的時候才看得出作用。 */
+  box-sizing: border-box;   /* 拉大小是用 getBoundingClientRect 量的，含 padding 與邊框 */
+  min-width: 180px;
+  min-height: 90px;
+  max-width: 100vw;
+  max-height: calc(100vh - 8px);
+  overflow: hidden;   /* 真正在捲的是 .el-panel-body */
+}
+
+/* 標題列以外的內容。捲軸放在這一層而不是面板本身：面板自己捲的話，捲軸會蓋住
+   最右緣與最下緣那三個拉大小的把手（見 content.js 的 makeResizable）。 */
+.el-panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-height: 0;      /* flex item 預設不會小於內容，少了這行捲軸永遠不出現 */
+  overflow: auto;
+  scrollbar-width: thin;
+}
+
+/* 拉小時要出現捲軸，而不是把每一列壓扁到看不出是什麼。
+   flex 欄的預設 flex-shrink: 1 會先壓子元素，捲軸永遠不會出現。
+   （不能寫成 #el-panel > *：那會連 .el-panel-body 一起釘死，它得能伸縮才捲得動） */
+#el-panel > .el-panel-header,
+.el-panel-body > * {
+  flex: none;
+}
+
+/* ---------- 四角拉大小把手 ---------- */
+
+/* CSS 的 resize: both 只給右下角一顆角，視窗被拖到畫面左半邊時，要放大就得先
+   把整個視窗搬走。所以四個角各放一個把手，幾何由 content.js 的 resizeBox 算。
+   position: absolute 讓它們不會被當成 flex item 排進版面。 */
+.el-rz {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  z-index: 5;
+}
+
+.el-rz-nw { left: 0; top: 0; cursor: nwse-resize; }
+.el-rz-ne { right: 0; top: 0; cursor: nesw-resize; }
+.el-rz-sw { left: 0; bottom: 0; cursor: nesw-resize; }
+.el-rz-se { right: 0; bottom: 0; cursor: nwse-resize; }
+
+/* 深色背景上原生的角幾乎看不見，所以自己畫。右下角一直亮著（找 resize 的人
+   都先往那裡看），其餘三角滑上去才浮出來 —— 四個角同時畫著會很吵。 */
+.el-rz::after {
+  content: '';
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border: 0 solid rgba(255, 255, 255, 0.4);
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+
+.el-rz-nw::after { left: 2px; top: 2px; border-left-width: 2px; border-top-width: 2px; }
+.el-rz-ne::after { right: 2px; top: 2px; border-right-width: 2px; border-top-width: 2px; }
+.el-rz-sw::after { left: 2px; bottom: 2px; border-left-width: 2px; border-bottom-width: 2px; }
+.el-rz-se::after { right: 2px; bottom: 2px; border-right-width: 2px; border-bottom-width: 2px; opacity: 1; }
+
+.el-rz:hover::after {
+  opacity: 1;
+  border-color: rgba(62, 166, 255, 0.9);
+}
+
+/* 標題列的按鈕壓在把手之上：兩者在角落會重疊幾個 px，重疊處要按得到按鈕
+   （z-index 只對定位過的元素有效，所以順便給 position: relative）。 */
+.el-panel-header button,
+.el-sidebar-header button,
+.el-ask-header button {
+  position: relative;
+  z-index: 6;
+}
+
+/* 手機版不拉大小（bottom sheet 是固定的），字幕欄貼齊右側時也不用 ——
+   那時候寬度走左緣的把手，高度是滿版的 */
+.el-mobile .el-rz,
+.el-sidebar:not(.el-floating) .el-rz {
+  display: none;
 }
 
 .el-panel-header {
@@ -208,6 +291,7 @@
   font-family: "Roboto", "Noto Sans TC", sans-serif;
   display: flex;
   flex-direction: column;
+  box-sizing: border-box;   /* 拉大小是用 getBoundingClientRect 量的，含邊框 */
 }
 
 /* 被拖離右側後：變成可自由擺放、可拉大小的浮動視窗（left/top/width/height 走 inline） */
@@ -220,22 +304,7 @@
   min-height: 160px;
   max-width: 100vw;
   max-height: calc(100vh - 8px);
-  overflow: hidden;   /* resize 需要 overflow 不是 visible */
-  resize: both;
-}
-
-/* 原生 resize 角在深色背景幾乎看不見，畫一個看得到的角當提示。
-   position: absolute 讓它不會被當成 flex item 排進版面。 */
-.el-sidebar.el-floating::after {
-  content: '';
-  position: absolute;
-  right: 3px;
-  bottom: 3px;
-  width: 9px;
-  height: 9px;
-  border-right: 2px solid rgba(255, 255, 255, 0.4);
-  border-bottom: 2px solid rgba(255, 255, 255, 0.4);
-  pointer-events: none;   /* 讓底下真正的 resize 角收得到滑鼠 */
+  overflow: hidden;   /* 圓角要切得到內容 */
 }
 
 /* 貼齊右側時的寬度把手：左緣一條窄帶，hover 才亮起來 */
@@ -804,6 +873,11 @@
   gap: 8px;
 }
 
+/* 手機版的列距在面板上（gap: 8px），內容包一層之後要跟著搬進來 */
+#el-panel.el-mobile .el-panel-body {
+  gap: 8px;
+}
+
 #el-panel.el-mobile .el-btn {
   min-height: 44px; /* iOS 建議的最小 tap target */
   min-width: 44px;
@@ -941,21 +1015,7 @@
   font-size: 13px;
   display: flex;
   flex-direction: column;
-  overflow: hidden;   /* resize 需要 overflow 不是 visible */
-  resize: both;
-}
-
-/* 原生 resize 角在深色背景幾乎看不見，畫一個看得到的（與字幕視窗同一套） */
-.el-ask::after {
-  content: '';
-  position: absolute;
-  right: 3px;
-  bottom: 3px;
-  width: 9px;
-  height: 9px;
-  border-right: 2px solid rgba(255, 255, 255, 0.4);
-  border-bottom: 2px solid rgba(255, 255, 255, 0.4);
-  pointer-events: none;
+  overflow: hidden;   /* 圓角要切得到內容 */
 }
 
 .el-ask-header {
@@ -1146,7 +1206,7 @@
   cursor: default;
 }
 
-/* 手機版：貼在底部當 bottom sheet，不拖曳也不 resize */
+/* 手機版：貼在底部當 bottom sheet，不拖曳也不拉大小 */
 #el-ask.el-mobile {
   left: 0;
   right: 0;
@@ -1154,15 +1214,10 @@
   width: auto;
   height: 60vh;
   border-radius: 12px 12px 0 0;
-  resize: none;
 }
 
 #el-ask.el-mobile .el-ask-header {
   cursor: default;
-}
-
-#el-ask.el-mobile::after {
-  display: none;
 }
 
 #el-ask.el-mobile .el-ask-input {
