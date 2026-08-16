@@ -2919,7 +2919,7 @@
         sizeTimer = setTimeout(saveSidebarBox, 300);
       }).observe(sidebar);
     }
-    sidebar.style.display = state.sidebarOpen ? '' : 'none';
+    sidebar.style.display = panelShown(state.sidebarOpen) ? '' : 'none';
     refreshTrackSelect();
     updateTransAllBtn();
     renderSegList();
@@ -3123,10 +3123,13 @@
   function toggleSidebar(open) {
     const sidebar = document.getElementById('el-sidebar');
     if (!sidebar) return;
-    state.sidebarOpen = open != null ? open : sidebar.style.display === 'none';
-    sidebar.style.display = state.sidebarOpen ? '' : 'none';
+    // 從 state 反轉，不要從 display 反推：整體隱藏時 display 一律是 none，
+    // 反推會誤判成「現在是關的」，於是按鍵怎麼按都只會開、開不了關。
+    state.sidebarOpen = open != null ? open : !state.sidebarOpen;
+    // 明確要開字幕（按鈕或快捷鍵）就代表要看得到它，順手解除整體隱藏
+    if (state.sidebarOpen) state.panelHidden = false;
     saveSettings();
-    layoutMobileSheet();
+    applyPanelVisibility();
     if (state.sidebarOpen && !state.cues.length) loadCues();
   }
 
@@ -3535,9 +3538,10 @@
   function toggleAsk(open) {
     const box = document.getElementById('el-ask');
     if (!box) return;
-    state.askOpen = open != null ? open : box.style.display === 'none';
-    box.style.display = state.askOpen ? '' : 'none';
+    state.askOpen = open != null ? open : !state.askOpen;   // 理由同 toggleSidebar
+    if (state.askOpen) state.panelHidden = false;
     saveSettings();
+    applyPanelVisibility();
     if (state.askOpen) {
       renderAsk();
       updateUsageLabel();
@@ -3656,7 +3660,7 @@
         sizeTimer = setTimeout(saveAskBox, 300);
       }).observe(box);
     }
-    box.style.display = state.askOpen ? '' : 'none';
+    box.style.display = panelShown(state.askOpen) ? '' : 'none';
     renderAsk();
     updateUsageLabel();
   }
@@ -4431,14 +4435,14 @@
     }
   }
 
-  // 工具列圖示的整體開關：連收合後的 EL 圓鈕一起收掉/放回來
+  // 工具列圖示的整體開關：主面板、字幕視窗、AI 提問視窗、詞義小卡、收合後的 EL
+  // 圓鈕，全部一起收掉/放回來。少收任何一個，使用者按了圖示還是看得到 EchoLoop。
   function togglePanel(show) {
     const panel = document.getElementById('el-panel');
     if (!panel) return;
     state.panelHidden = show != null ? !show : !state.panelHidden;
     saveSettings();
     applyPanelVisibility();
-    layoutMobileSheet();
     toast(state.panelHidden ? 'EchoLoop 已隱藏' : 'EchoLoop 已顯示');
   }
 
@@ -4448,7 +4452,6 @@
     state.panelCollapsed = false;
     saveSettings();
     applyPanelVisibility();
-    layoutMobileSheet();
   }
 
   // 標題列眼睛鈕的收合：面板縮成一顆 EL 圓鈕，停在眼睛鈕原本的位置。
@@ -4472,10 +4475,15 @@
     state.panelHidden = false;  // 圓鈕點下去要看得到面板，別被整體隱藏擋住
     saveSettings();
     applyPanelVisibility();
-    layoutMobileSheet();
   }
 
-  // 面板 / EL 圓鈕 / 手機浮球三者的顯示狀態一次算完，避免各處各判斷一次而不同步
+  // 各面板「該不該看得見」的唯一算式：自己開著，而且沒有被工具列圖示整體隱藏。
+  // 整體隱藏刻意不動 sidebarOpen / askOpen —— 再按一次圖示要回到原本開著的那幾個。
+  function panelShown(open) {
+    return Boolean(open) && !state.panelHidden;
+  }
+
+  // EchoLoop 在頁面上的每一個浮動節點，顯示狀態一次算完，避免各處各判斷一次而不同步
   function applyPanelVisibility() {
     const panel = document.getElementById('el-panel');
     const show = !state.panelHidden && !state.panelCollapsed;
@@ -4483,8 +4491,17 @@
       panel.style.display = show ? '' : 'none';
       if (show && !IS_MOBILE_YT) applyPanelPos(panel);
     }
+    // 字幕視窗與 AI 提問視窗是獨立的浮動視窗，不是主面板的子節點 ——
+    // 只把 #el-panel 收掉的話，它們會留在畫面上，工具列圖示等於沒關掉 EchoLoop。
+    const sidebar = document.getElementById('el-sidebar');
+    if (sidebar) sidebar.style.display = panelShown(state.sidebarOpen) ? '' : 'none';
+    const ask = document.getElementById('el-ask');
+    if (ask) ask.style.display = panelShown(state.askOpen) ? '' : 'none';
+    // 詞義小卡也是掛在 body 上的浮動節點，隱藏時一起收掉
+    if (state.panelHidden) hideGloss();
     updateMini();
     updateFab();
+    layoutMobileSheet();
   }
 
   // 收合後的 EL 圓鈕（桌面版；手機版用右下角的浮球）
