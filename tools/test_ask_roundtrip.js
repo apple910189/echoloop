@@ -191,7 +191,9 @@ function makeStack() {
   // content.js 那側：只切出要測的那幾段，其餘相依物件注入
   let n = 0;
   const env = {
-    glossState: { hasBridge: true },
+    // bridgeStore 就是「這座橋帶不帶儲存層」。擴充功能帶（雲端同步住在
+    // service worker 裡），iOS 的原生橋不帶 —— 這支測的是擴充功能那條路。
+    glossState: { hasBridge: true, bridgeStore: true },
     askState: {
       ctx: { text: 'never gonna give you up', start: 12.5, end: 15.0 },
       messages: [], sessionId: null, sessionSaved: false, pending: [],
@@ -214,6 +216,7 @@ function makeStack() {
   };
 
   const body = `
+    ${slice(contentSrc, '  // 雲端同步住在 service worker 裡', '  function callBridge(')}
     ${slice(contentSrc, '  // 推上去是「順便」做的事', '  // 不依賴 bridge 的 ready 廣播')}
     ${slice(contentSrc, '  const PRICES = {', '  // ---------- 用量計數 ----------')}
     ${slice(contentSrc, '  // meta.feature 是', '  function checkDailyCap()')}

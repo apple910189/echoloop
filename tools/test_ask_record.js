@@ -31,6 +31,9 @@ const saveAskTurnSrc = slice('  // 把這一輪的問與答推上雲端', '  fun
 const pricesSrc = slice('  const PRICES = {', '  // ---------- 用量計數 ----------');
 const recordUsageSrc = slice('  // meta.feature 是', '  function checkDailyCap()');
 const cloudPushSrc = slice('  // 推上去是「順便」做的事', '  // 不依賴 bridge 的 ready 廣播');
+// cloudPush 現在問的是 hasCloud()（有沒有儲存層），不是「有沒有橋」——
+// iOS 的原生橋有橋卻沒有雲端。它一起切進來，不要在這裡另外寫一份。
+const hasCloudSrc = slice('  // 雲端同步住在 service worker 裡', '  function callBridge(');
 
 let failed = 0;
 function check(name, cond, extra) {
@@ -41,12 +44,12 @@ function check(name, cond, extra) {
 
 // ---------- 環境替身 ----------
 
-function makeEnv({ hasBridge = true } = {}) {
+function makeEnv({ hasBridge = true, bridgeStore = hasBridge } = {}) {
   const pushed = [];
   const storage = new Map();
 
   const env = {
-    glossState: { hasBridge },
+    glossState: { hasBridge, bridgeStore },
     askState: {
       ctx: { text: 'never gonna give you up', start: 12.5, end: 15.0 },
       messages: [],
@@ -83,6 +86,7 @@ function makeEnv({ hasBridge = true } = {}) {
 
   const names = Object.keys(env);
   const body = `
+    ${hasCloudSrc}
     ${cloudPushSrc}
     ${pricesSrc}
     ${recordUsageSrc}
