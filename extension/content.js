@@ -1302,6 +1302,11 @@
     // 而這條路徑沒有 service worker 休眠的問題，等下去是安全的。
     const llm = EchoLoopLLM.createLlm((body) => ask('anthropic', { body }, 180000));
 
+    // 叫出 app 的金鑰輸入畫面。網頁這側永遠拿不到金鑰本身，只知道有沒有。
+    function promptKey() {
+      ask('promptKey', {}, 5000).catch(() => {});
+    }
+
     async function call(payload) {
       const type = payload && payload.type;
       try {
@@ -1320,8 +1325,16 @@
       return { ok: false, code: 'nostore' };
     }
 
+    // Swift 存好（或清掉）金鑰之後回呼，省掉「設定完要重開 app」這一步
+    window.__echoloopNative.keyChanged = (hasKey) => {
+      glossState.hasKey = Boolean(hasKey);
+      glossState.disabled = false;   // 換了新金鑰，先前的驗證失敗不算數
+      updateKeyRow();
+      toast(hasKey ? 'EchoLoop：金鑰已設定' : 'EchoLoop：金鑰已清除');
+    };
+
     console.info('[EchoLoop] 使用 iOS 原生橋接：金鑰在 app 端，快取走 IndexedDB');
-    return { call };
+    return { call, promptKey };
   }
 
   // 雲端同步住在 service worker 裡，所以它跟儲存層是同一個能力
@@ -1390,6 +1403,7 @@
         glossState.hasKey = Boolean(res.hasKey);
         glossState.bridgeStore = Boolean(res.store);
         glossState.bridgeCode = '';
+        updateKeyRow();
         return true;
       }
       glossState.bridgeCode = (res && res.code) || 'unknown';
@@ -4330,6 +4344,19 @@
     more.id = 'el-panel-more';
     more.append(glossRow, statusRow, cacheRow);
 
+    // 金鑰列只在 iOS app 裡出現。桌面版的金鑰來自 .env + sync_key.py，面板上放一顆
+    // 按鈕反而會讓人以為那裡也能設定 —— 先前就是為了這個原因把面板的金鑰欄拿掉的
+    // （見 background.js 的 getKey 說明）。app 沒有 .env，所以只有這裡需要入口。
+    if (nativeBridge) {
+      const keyRow = el('div', 'el-row');
+      const keyStatus = el('span', 'el-gloss-usage');
+      keyStatus.id = 'el-key-status';
+      const keyBtn = el('button', 'el-btn el-btn-sm', '設定');
+      keyBtn.addEventListener('click', () => nativeBridge.promptKey());
+      keyRow.append(el('span', 'el-label', '金鑰'), keyBtn, keyStatus);
+      more.append(keyRow);
+    }
+
     const body = el('div', 'el-panel-body');
     body.append(speedRow);
     if (!IS_MOBILE_YT) body.append(seekRow);   // 手機版併進速度那一列了
@@ -4543,12 +4570,20 @@
     applyDockSplit();
   }
 
+  // 金鑰狀態只有「有沒有」兩種 —— 網頁這側拿不到金鑰本身，也不該拿得到
+  function updateKeyRow() {
+    const node = document.getElementById('el-key-status');
+    if (!node) return;
+    node.textContent = glossState.hasKey ? '已設定' : '尚未設定';
+  }
+
   function updateMoreSection() {
     const more = document.getElementById('el-panel-more');
     // 桌面版永遠攤開（CSS 是 display: contents）；只有手機版收起來
     if (more) more.style.display = (!IS_MOBILE_YT || state.mobileMore) ? '' : 'none';
     const btn = document.getElementById('el-more-btn');
     if (btn) btn.classList.toggle('el-btn-on', state.mobileMore);
+    updateKeyRow();
     layoutMobileDock();
   }
 
