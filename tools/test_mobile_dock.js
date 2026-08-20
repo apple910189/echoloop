@@ -37,7 +37,7 @@ const VIDEO_BOTTOM = 267;
 
 const HARNESS = `
   const IS_MOBILE_YT = true;
-  const SPLIT_MIN = 0.2, SPLIT_MAX = 0.8, DOCK_MIN_H = 200, DOCK_MAX_VH = 0.8;
+  const SPLIT_MIN = 0.25, SPLIT_MAX = 0.75, DOCK_MIN_H = 200, DOCK_MAX_VH = 0.8;
   const window = { innerHeight: ${VIEW_H} };
   function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
 
@@ -109,6 +109,18 @@ show('el-sidebar', 'el-panel');
 layoutMobileDock();
 check('分隔線消失', nodes['el-dock-split'].style.display === 'none');
 check('dock 高度沒變', dockH() <= VIEW_H - VIDEO_BOTTOM, dockH());
+// flex-grow 分的是「剩餘空間 × 自己的 grow ÷ 全部 grow 的總和」。只剩一格還給它
+// 0.5，總和就是 0.5，它只長到剩餘空間的一半，另一半變成 dock 底部一片實心空白 ——
+// 而 dock 有底色，那片空白會蓋住影片下方的頁面。畫面上看起來像「面板破圖」，
+// console 一片乾淨。
+check('字幕獨佔時 grow = 1', Number(nodes['el-sidebar'].style.flexGrow) === 1,
+  nodes['el-sidebar'].style.flexGrow);
+
+console.log('只開提問：同一條規則');
+show('el-ask', 'el-panel');
+layoutMobileDock();
+check('提問獨佔時 grow = 1', Number(nodes['el-ask'].style.flexGrow) === 1,
+  nodes['el-ask'].style.flexGrow);
 
 console.log('只剩控制面板：高度交給內容撐，不能拖著一片空白擋住頁面');
 show('el-panel');
@@ -153,7 +165,7 @@ handlers.pointermove({ clientY: 480 });   // 往下 80px
 check('字幕比例變大', state.mobileSplit > 0.5, state.mobileSplit);
 check('剛好是 (200+80)/400', Math.abs(state.mobileSplit - 0.7) < 1e-9, state.mobileSplit);
 handlers.pointermove({ clientY: 40 });    // 往上拖過頭
-check('夾在 SPLIT_MIN', Math.abs(state.mobileSplit - 0.2) < 1e-9, state.mobileSplit);
+check('夾在 SPLIT_MIN', Math.abs(state.mobileSplit - 0.25) < 1e-9, state.mobileSplit);
 handlers.pointerup();
 check('放手才存設定', calls.saveSettings === 1, calls.saveSettings);
 
