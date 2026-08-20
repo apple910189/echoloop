@@ -38,8 +38,27 @@ struct YouTubeWebView: UIViewRepresentable {
         webView.uiDelegate = context.coordinator
         webView.navigationDelegate = context.coordinator
 
-        webView.load(URLRequest(url: URL(string: "https://m.youtube.com")!))
+        webView.load(URLRequest(url: Self.startURL))
         return webView
+    }
+
+    /// 開發時可以用啟動參數直接開某一部影片：
+    ///
+    ///     xcrun simctl launch <udid> com.samc.echoloop -echoloopURL "https://m.youtube.com/watch?v=…"
+    ///
+    /// 存在的理由很實際：模擬器上沒辦法用程式點畫面，沒有這個就只能停在首頁，
+    /// 而 EchoLoop 只在 watch 頁才會出現 —— 等於整條路徑在模擬器上驗不到。
+    /// 包在 #if DEBUG 裡，release build 連讀都不會讀這個參數。
+    private static var startURL: URL {
+        let fallback = URL(string: "https://m.youtube.com")!
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "-echoloopURL"), i + 1 < args.count,
+           let url = URL(string: args[i + 1]), url.host?.hasSuffix("youtube.com") == true {
+            return url
+        }
+        #endif
+        return fallback
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
@@ -51,6 +70,44 @@ struct YouTubeWebView: UIViewRepresentable {
             self.bridge = EchoLoopBridge(model: model)
             super.init()
         }
+
+        #if DEBUG
+        /// 頁面載完之後把橋接狀態印進 log，用
+        ///     xcrun simctl spawn <udid> log stream --predicate 'process == "EchoLoop"'
+        /// 看。模擬器上點不了畫面，這是唯一能確認「Swift 這半真的接上了」的辦法：
+        /// 它會走完 JS → postMessage → Swift → evaluateJavaScript 一整圈。
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            guard ProcessInfo.processInfo.arguments.contains("-echoloopSelfTest") else { return }
+            // callAsyncJavaScript 會自己把這段包成 async function，所以要用 return，
+            // 不能寫成一個 IIFE 運算式 —— 那樣的回傳值是 undefined，log 只會印 nil。
+            let probe = """
+            const el = window.__echoloop;
+            if (!el) return 'content.js 沒有載入';
+            const ok = await el.probeBridge();
+            return JSON.stringify({
+              nativeBridge: el.nativeBridge, probe: ok,
+              hasBridge: el.glossState.hasBridge, hasKey: el.glossState.hasKey,
+              bridgeStore: el.glossState.bridgeStore, cache: el.cacheBackend(),
+            });
+            """
+            // 延一下：content.js 是 atDocumentEnd 注入，YouTube 的 SPA 還要一會兒才就緒
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+                webView.callAsyncJavaScript(probe, in: nil, in: .page) { result in
+                    switch result {
+                    case .success(let value): NSLog("[EchoLoop 自我檢查] %@", String(describing: value))
+                    case .failure(let error): NSLog("[EchoLoop 自我檢查] 失敗：%@", String(describing: error))
+                    }
+                }
+                // 順便把金鑰畫面叫出來（走的是網頁那顆按鈕同一條路：postMessage →
+                // promptKey → SwiftUI sheet），模擬器上點不了按鈕，只能這樣驗。
+                if ProcessInfo.processInfo.arguments.contains("-echoloopKeySheet") {
+                    webView.evaluateJavaScript(
+                        "window.webkit.messageHandlers.echoloop.postMessage("
+                        + "{ reqId: 'selftest', type: 'promptKey' })", completionHandler: nil)
+                }
+            }
+        }
+        #endif
 
         // target=_blank（登入流程常用）一律留在同一個 webview 開
         func webView(_ webView: WKWebView,
