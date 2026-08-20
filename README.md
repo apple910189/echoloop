@@ -906,6 +906,17 @@ service worker 的 `fetch`（key 讀 `data/dev-key.json`），iOS 傳的是轉�
 要去比對兩個檔案。`background.js` 用 `importScripts('llm.js')`，userscript 由
 `build_userscript.py` 內嵌。
 
+**金鑰預設沿用電腦上的 `.env`，不必在手機上打字。** `tools/sync_key.py` 現在一次寫兩份產物：
+`extension/data/dev-key.json` 與 `ios/EchoLoop/dev-key.json`（都 gitignore），後者跟著 app
+一起打包。**第一次產生 iOS 那份之後要重跑一次 `xcodegen`** —— 它是在產生專案的當下列舉目錄
+的，之前不存在的檔案不會被收進去，build 出來的 app 裡根本沒有它。
+
+金鑰的優先順序是 **bundle（.env）> Keychain（app 裡手打的）**，而且是刻意的。擴充功能那側踩
+過相反的坑：`background.js` 以前會先讀 `chrome.storage.local`，一旦存過一把錯的金鑰就永久遮蔽
+`.env`，重跑 `sync_key.py` 完全沒效果，症狀是「改了 .env 卻沒反應」，指不出原因。所以 iOS 的
+金鑰畫面在偵測到 bundle 來源時**不提供覆蓋**，只說明要改就改 `.env`、重跑腳本、重新 build。
+手打那條路留著，給沒有 `.env` 可用的情況（例如把 app 裝到別人的手機上）。
+
 **金鑰為什麼在 Keychain 而不是網頁**：EchoLoop 的網頁部分跑在 m.youtube.com 的環境，那裡的
 東西 YouTube 自己的 JS 讀得到。這跟 `bridge.js` 開頭「key 只存在 service worker 那側」是同
 一條理由，只是換了個地方放。入口在網頁面板的 **⋯ → 金鑰**（按鈕送 `promptKey`，畫面在 app

@@ -38,6 +38,9 @@ python3 tools/release.py minor      # patch / minor / major，-n 只預覽
 
 ## 機密檔案
 
-`.env`、`extension/data/dev-key.json`、`extension/data/supabase.json` 都
-gitignore。`sync_supabase.py` 會解開 JWT 主動擋下 `service_role` 金鑰 —— 那把
-金鑰繞過所有 RLS，不要想辦法把那道檢查關掉。
+`.env`、`extension/data/dev-key.json`、`ios/EchoLoop/dev-key.json`、
+`extension/data/supabase.json` 都 gitignore。兩份 `dev-key.json` 是 `sync_key.py` 從 `.env` 產生的
+同一把金鑰，分別打包進擴充功能與 iOS app。
+
+`sync_supabase.py` 會解開 JWT 主動擋下 `service_role` 金鑰 —— 那把金鑰繞過所有
+RLS，不要想辦法把那道檢查關掉。
