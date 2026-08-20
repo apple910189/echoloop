@@ -933,23 +933,27 @@
 
 /* 分隔線：拖著調字幕與提問的比例。touch-action: none 不能省 —— 少了它手指一動就
    被判成捲頁面，pointermove 一個都收不到。 */
+/* 本來只有 18px 高。用手指拖 18px 的東西，多數時候是按不到而不是沒反應 —— 而
+   「按不到」跟「壞掉」在使用者那邊是同一件事。改成 32px 的觸控區，中間畫一條看得
+   出來可以抓的把手。touch-action: none 不能省：少了它手指一動就被判成捲頁面。 */
 #el-dock-split {
   flex: 0 0 auto;
-  height: 18px;
+  height: 32px;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(255, 255, 255, 0.06);
-  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.07);
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
   cursor: row-resize;
   touch-action: none;
 }
 
 .el-dock-split-bar {
-  width: 48px;
-  height: 4px;
-  border-radius: 2px;
-  background: rgba(255, 255, 255, 0.4);
+  width: 56px;
+  height: 5px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.55);
 }
 
 /* 面板：dock 最底下那一塊。max-height 只在 dock 有定高（字幕或提問開著）時算得出

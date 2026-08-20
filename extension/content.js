@@ -18,8 +18,10 @@
   const IS_MOBILE_YT = location.hostname === 'm.youtube.com';
   // 手機版 dock 的分割比例上下限：另一邊至少留兩成。拖到底等於把它關掉，
   // 但關掉有專門的按鈕，拖曳不該偷偷做這件事。
-  const SPLIT_MIN = 0.2;
-  const SPLIT_MAX = 0.8;
+  // 上下限是「另一邊至少留四分之一」。拖到只剩一點點的時候，那一格小到連捲動都沒
+  // 意義，而要拖回來又得先按到那條已經被擠到邊上的線 —— 實際上就變成單向操作。
+  const SPLIT_MIN = 0.25;
+  const SPLIT_MAX = 0.75;
   const DOCK_MIN_H = 200;    // 影片再高（橫置）dock 也留這麼多，否則等於沒得用
   const DOCK_MAX_VH = 0.8;   // 量不到影片時的保險：dock 不吃掉整片畫面
 
@@ -4315,6 +4317,13 @@
     split.title = '拖曳調整字幕與提問的高度比例';
     split.appendChild(el('div', 'el-dock-split-bar'));
     split.addEventListener('pointerdown', onSplitDown);
+    // 拖歪了的逃生門：雙擊直接回到對半。上下限已經擋掉最糟的情況，但「我拖過頭了，
+    // 想重來」這件事不該只有「再拖一次」這一條路。
+    split.addEventListener('dblclick', () => {
+      state.mobileSplit = 0.5;
+      applyDockSplit();
+      saveSettings();
+    });
     return split;
   }
 
