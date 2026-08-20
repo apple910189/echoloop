@@ -54,7 +54,7 @@ final class EchoLoopBridge: NSObject, WKScriptMessageHandler {
 
         switch type {
         case "keyState":
-            resolve(reqId, ["hasKey": KeychainStore.hasKey])
+            resolve(reqId, ["hasKey": APIKey.hasKey])
 
         case "promptKey":
             DispatchQueue.main.async { self.model.askingForKey = true }
@@ -75,7 +75,7 @@ final class EchoLoopBridge: NSObject, WKScriptMessageHandler {
     // MARK: - Anthropic
 
     private func send(reqId: String, body: Any) {
-        guard let key = KeychainStore.load() else {
+        guard let key = APIKey.current() else {
             // 這個 code 會一路傳回 llm.js，變成使用者看到的「請先設定金鑰」，
             // 而不是含糊的網路錯誤。
             reject(reqId, "尚未設定 API 金鑰", code: "nokey")
@@ -147,7 +147,7 @@ final class EchoLoopBridge: NSObject, WKScriptMessageHandler {
     /// 存好金鑰之後叫網頁那邊更新狀態，省掉「設定完要重開 app」這一步。
     func notifyKeyChanged() {
         callBackRaw("window.__echoloopNative && window.__echoloopNative.keyChanged("
-                    + (KeychainStore.hasKey ? "true" : "false") + ");")
+                    + (APIKey.hasKey ? "true" : "false") + ");")
     }
 
     private func callBackRaw(_ js: String) {
