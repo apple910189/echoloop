@@ -1385,6 +1385,24 @@
   padding: 6px 10px;
 }
 
+/* 沒選內容時這條只剩一顆「選取字幕」，壓薄一點並靠右，看起來就是一列動作而不是
+   一條空欄。按鈕本身維持 32px 以上，仍然按得到。 */
+#el-ask.el-mobile .el-ask-ctx {
+  padding: 4px 10px;
+  justify-content: flex-end;
+}
+
+#el-ask.el-mobile .el-ask-ctx .el-btn {
+  min-height: 32px;
+}
+
+/* 還沒選內容：拿掉藍底。藍色的意思是「這裡放的是字幕來的東西」，空的時候沒有
+   那個東西，掛著藍底只會在紫色的提問視窗裡看起來像跑錯地方的區塊。 */
+.el-ask-ctx-none {
+  background: transparent;
+  border-bottom-color: rgba(255, 255, 255, 0.1);
+}
+
 /* ---------- 提問歷史 ---------- */
 /*
  * 這個清單存在的理由是「不用再問一次、再花一次錢」，所以問與答必須看得到 ——

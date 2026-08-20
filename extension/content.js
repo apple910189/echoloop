@@ -3960,6 +3960,9 @@
     if (!bar) return;
     bar.replaceChildren();
     const ctx = askState.ctx;
+    // 這條的藍底代表「這裡放的是字幕來的內容」。還沒選的時候它只是一顆按鈕，
+    // 掛著藍底會在紫色的提問視窗裡看起來像跑錯地方的區塊。
+    bar.classList.toggle('el-ask-ctx-none', !ctx);
 
     const pick = el('button', 'el-btn el-btn-sm', ctx ? '重選' : '選取字幕');
     pick.id = 'el-ask-pick';
@@ -3967,10 +3970,12 @@
     pick.addEventListener('click', () => startPick('ask'));
 
     if (!ctx) {
-      bar.append(el('span', 'el-ask-ctx-empty', '尚未選取內容 —— 也可以直接發問'), pick);
-      // 手機版整條收掉：「還沒選」從空白本身就看得出來，而圈選還有字幕列上的
-      // 「問」可以進來 —— 留著只是拿答案的高度去講一句廢話。
-      bar.style.display = IS_MOBILE_YT ? 'none' : '';
+      // 手機版只留按鈕，不留那句說明。省高度的動機沒錯（dock 裡每一列都在跟答案
+      // 搶高度），但上一版連整條一起收掉，等於把「選取字幕」這個入口從畫面上拿走
+      // —— 字幕列上的「問」不是每個人都會發現，而且它一次只能選一句。
+      if (!IS_MOBILE_YT) bar.append(el('span', 'el-ask-ctx-empty', '尚未選取內容 —— 也可以直接發問'));
+      bar.append(pick);
+      bar.style.display = '';
       updatePickUI();
       return;
     }
