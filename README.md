@@ -881,23 +881,66 @@ dock 底部一片實心的空白 —— 蓋住影片下方的頁面、點不到�
 **三格用左緣色帶分開**：字幕藍 `#3ea6ff`、提問紫 `#c39bff`、面板綠 `#66d19e`，加上同色的
 標題列底色。顏色只回答「這是哪一格」，不表示狀態 —— 不跟按鈕亮起來的 `.el-btn-on` 搶意思。
 
-### 手機版還不能用的：翻譯與 AI 提問
+### 手機版的翻譯與 AI 提問：原生橋接（2026-08-20）
 
-iOS app 裡這兩個功能會回「此環境不支援翻譯（notransport）」。**這不是 bug，是架構上還沒接。**
+一度回「此環境不支援翻譯（notransport）」。那不是 bug，是架構上沒接：所有 LLM 呼叫都走
+`callBridge()` → `extension/bridge.js` → service worker，而 iOS 的 WKWebView 殼裡沒有擴充
+功能。現在改成 **Swift 當橋**，分三層：
 
-所有 LLM 呼叫都走 `callBridge()` → `window.postMessage` → `extension/bridge.js`（擴充功能的
-ISOLATED world）→ service worker，API key 只存在 service worker 那一側。這是刻意的：key 若
-存在 MAIN world，YouTube 頁面自己的 JS 讀得到（見 `bridge.js` 開頭的註解）。
+```
+content.js  ──→  llm.js（組請求、解回應）──→  Swift（貼上金鑰、送出去）
+   面板/字幕          prompt 與 schema             Keychain
+```
 
-iOS app 是 WKWebView 殼，沒有擴充功能、沒有 `bridge.js`，所以 `callBridge` 一律逾時回
-`notransport`。字幕、變速、A-B 循環、選段這些不碰 LLM 的功能都正常。
+**`extension/llm.js` 是切出來的共用層。** 切點選在 `callClaude` 的 fetch 那一行，因為那正好
+是「唯一碰得到 API key 的地方」：
 
-要補的話有兩條路，還沒決定：
+```js
+createLlm(send) → { requestGloss, requestTranslate, requestAsk }
+```
 
-| 路線 | 做法 | 代價 |
-| --- | --- | --- |
-| **原生橋接** | Swift 用 `WKScriptMessageHandler` 接同一套 `echoloop-gloss-req` 協定，API key 放 Keychain，app 內加一個輸入 key 的畫面 | 要寫 Swift（含快取層），但 key 不落在網頁 storage，符合現有的安全前提 |
-| **頁面直接打 API** | content.js 在沒有 bridge 時直接 fetch Anthropic（`anthropic-dangerous-direct-browser-access`），key 存 localStorage | 改動小，但 key 存在 m.youtube.com 的 origin 裡，YouTube 自己的 JS 讀得到 —— 正是 `bridge.js` 當初刻意避開的事 |
+`send(body)` 帶著金鑰把 body POST 出去，回 `{ status, text, retryAfter }`。擴充功能傳的是
+service worker 的 `fetch`（key 讀 `data/dev-key.json`），iOS 傳的是轉給 Swift 的版本
+（key 在 Keychain）。**抽出來不是為了漂亮，是別無選擇**：prompt 與 schema 只能有一份，兩邊
+各寫一份的話，改了其中一個而另一個沒改，症狀是「手機上的答案跟電腦不一樣」，而沒有人會想到
+要去比對兩個檔案。`background.js` 用 `importScripts('llm.js')`，userscript 由
+`build_userscript.py` 內嵌。
+
+**金鑰為什麼在 Keychain 而不是網頁**：EchoLoop 的網頁部分跑在 m.youtube.com 的環境，那裡的
+東西 YouTube 自己的 JS 讀得到。這跟 `bridge.js` 開頭「key 只存在 service worker 那側」是同
+一條理由，只是換了個地方放。入口在網頁面板的 **⋯ → 金鑰**（按鈕送 `promptKey`，畫面在 app
+那邊），不是原生工具列 —— WebView 佔滿整個畫面，多一條原生列等於再從影片與字幕挖掉幾十點。
+
+**儲存層刻意不接。** 那會是 26 種訊息各寫一次原生實作，而它們大多只是快取。`getKeyState` 因
+此多回一個 `store` 布林：擴充功能 `true`，原生橋 `false`。content.js 據此把 `cacheBackend()`
+留在 IndexedDB，並用 `hasCloud()` 把雲端同步整條關掉。
+
+**回 `nostore` 而不是讓它逾時**，是這裡最容易寫錯的一點。`cloudPush` 那類呼叫端刻意不看回傳
+值，所以讓它們去等 8 秒逾時不會有任何錯誤浮上來，只會讓每個動作莫名其妙卡一下、而且查不出
+為什麼。
+
+還沒接的：iOS 上沒有翻譯快取（`transGet/Put` 回 `nostore`），所以同一句按第二次「譯」會再付
+一次錢。詞義快取有 IndexedDB 頂著，翻譯還沒有。
+
+#### 在模擬器上驗
+
+模擬器點不了畫面，所以 app 有兩個 `#if DEBUG` 的啟動參數（release build 讀都不會讀）：
+
+```sh
+xcrun simctl launch <udid> com.samc.echoloop \
+  -echoloopURL "https://m.youtube.com/watch?v=..." -echoloopSelfTest
+xcrun simctl spawn <udid> log stream --predicate 'process == "EchoLoop"'
+```
+
+自我檢查故意走完整圈（JS → postMessage → Swift → evaluateJavaScript），不是只讀一個旗標 ——
+只讀旗標的話，Swift 那半沒接上也會看起來正常。2026-08-20 實測回報：
+
+```json
+{"nativeBridge":true,"probe":true,"hasBridge":true,"hasKey":false,"bridgeStore":false,"cache":"idb"}
+```
+
+`callAsyncJavaScript` 會自己把來源包成 async function，所以要用 `return`；寫成 IIFE 運算式的
+話回傳值是 `undefined`，log 只印 `nil`，看起來像根本沒執行（踩過）。
 
 ## userscript 路線（已放棄，紀錄保留，2026-07-30）
 
