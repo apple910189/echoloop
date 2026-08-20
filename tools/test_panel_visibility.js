@@ -55,7 +55,8 @@ const HARNESS = `
   function applyPanelPos() {}
   function updateMini() {}
   function updateFab() {}
-  function layoutMobileSheet() {}
+  function layoutMobileDock() {}
+  function updateChips() {}
   function renderAsk() {}
   function updateUsageLabel() {}
   function cancelPick() {}

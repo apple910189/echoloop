@@ -851,31 +851,141 @@
 
 /* ---------- 手機版（m.youtube.com，.el-mobile 由 content.js 加上） ---------- */
 
-/* 面板：底部固定的大按鈕列 */
-#el-panel.el-mobile {
+/*
+ * 字幕、提問、控制面板三個視窗以前各自 position: fixed、bottom: 0，靠「把字幕的
+ * bottom 撐到面板高度」互相閃避。三個都開的時候它們加起來超過一整個螢幕高，影片被
+ * 壓到只剩最上面一條 —— 而精聽本來就要一邊看畫面一邊看字幕。
+ *
+ * 現在三個都是 #el-dock 這個 flex 欄的子元素。dock 的高度由 content.js 依「影片下緣
+ * 到螢幕底」算出來寫成 inline style，所以影片一定露得出來；字幕與提問用 flex-grow 分
+ * 剩下的高度，中間 #el-dock-split 拖著調比例。順序用 order 定死，不看 append 先後。
+ */
+#el-dock {
+  position: fixed;
   left: 0;
   right: 0;
   bottom: 0;
-  border-radius: 12px 12px 0 0;
+  z-index: 3010;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  padding-bottom: env(safe-area-inset-bottom);
+  background: rgba(16, 16, 16, 0.96);
+  border-top: 1px solid rgba(255, 255, 255, 0.15);
+  overflow: hidden;
+  font-family: "Roboto", "Noto Sans TC", sans-serif;
+}
+
+/* 只剩浮球時 dock 不該長得像一條工具列：去掉底色與邊框，看起來就是一顆浮在右下角
+   的球。pointer-events 也要放掉，否則那片透明區域會吃掉影片與頁面上的點擊。 */
+#el-dock.el-dock-bare {
+  background: transparent;
+  border-top: none;
+  pointer-events: none;
+}
+
+#el-dock > * {
+  pointer-events: auto;
+}
+
+#el-sidebar.el-mobile { order: 1; }
+#el-dock-split { order: 2; }
+#el-ask.el-mobile { order: 3; }
+#el-panel.el-mobile { order: 4; }
+#el-fab { order: 5; }
+
+/* 字幕與提問：basis 0 + grow，兩個一起把 dock 剩下的高度分完（grow 由 content.js
+   依 mobileSplit 寫成 inline style）。min-height: 0 不能省 —— flex item 預設不會
+   小於內容，少了它裡面的捲軸永遠不出現。 */
+#el-sidebar.el-mobile,
+#el-ask.el-mobile {
+  position: static;
+  left: auto;
+  right: auto;
+  top: auto;
+  bottom: auto;
+  width: auto;
+  height: auto;
+  min-width: 0;
+  min-height: 0;
+  max-width: none;
+  max-height: none;
+  flex: 0 1 0;
+  border-radius: 0;
   border-left: none;
   border-right: none;
   border-bottom: none;
-  padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
-  gap: 8px;
+  box-shadow: none;
+}
+
+#el-sidebar.el-mobile { border-top: none; }
+#el-ask.el-mobile { border-top: 1px solid rgba(255, 255, 255, 0.12); }
+
+/* 分隔線：拖著調字幕與提問的比例。touch-action: none 不能省 —— 少了它手指一動就
+   被判成捲頁面，pointermove 一個都收不到。 */
+#el-dock-split {
+  flex: 0 0 auto;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.06);
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  cursor: row-resize;
+  touch-action: none;
+}
+
+.el-dock-split-bar {
+  width: 48px;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.4);
+}
+
+/* 面板：dock 最底下那一塊。max-height 只在 dock 有定高（字幕或提問開著）時算得出
+   來 —— 面板再怎麼展開也要留四成給字幕與提問；只開面板時 dock 高度是 auto，百分比
+   無從解析，這條自動失效，面板就照內容撐開。 */
+#el-panel.el-mobile {
+  position: static;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  width: auto;
+  min-width: 0;
+  min-height: 0;
+  max-width: none;
+  max-height: 60%;
+  flex: 0 1 auto;
+  background: transparent;   /* 底色交給 dock：兩層半透明疊起來會比別的區塊深一階 */
+  border: none;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 0;
+  box-shadow: none;
+  padding: 8px 12px;
+  gap: 6px;
   font-size: 16px;
 }
 
 #el-panel.el-mobile .el-panel-header {
   cursor: default; /* 手機版不拖曳 */
+  gap: 6px;
+}
+
+/* 標題列擠了五顆鈕（字幕／提問／⋯／停用／收合），窄機身上讓標題先讓步 */
+#el-panel.el-mobile .el-panel-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 #el-panel.el-mobile .el-row {
-  gap: 8px;
+  gap: 6px;
 }
 
-/* 手機版的列距在面板上（gap: 8px），內容包一層之後要跟著搬進來 */
+/* 手機版的列距在面板上（gap: 6px），內容包一層之後要跟著搬進來 */
 #el-panel.el-mobile .el-panel-body {
-  gap: 8px;
+  gap: 6px;
 }
 
 #el-panel.el-mobile .el-btn {
@@ -886,10 +996,14 @@
   padding: 6px 10px;
 }
 
+/* 標題列那排（字幕／提問／⋯／停用／收合）不吃 44px：五顆排在一列會超出窄機身，
+   而它們都是點一下就好的開關，不是精聽時要連按的鍵。 */
 #el-panel.el-mobile .el-close-btn {
   flex: 0 0 auto;
-  min-height: 32px;
-  min-width: 44px;
+  min-height: 36px;
+  min-width: 40px;
+  padding: 4px 6px;
+  font-size: 14px;
 }
 
 #el-panel.el-mobile .el-label {
@@ -897,12 +1011,25 @@
 }
 
 #el-panel.el-mobile .el-speed-val {
-  min-width: 60px;
+  min-width: 56px;
   font-size: 16px;
 }
 
+/* 速度讀數兼任 1x：手機版沒有 tooltip 可以講「按我回 1.0x」，只能把它畫成鈕 */
+#el-panel.el-mobile .el-speed-reset {
+  min-width: 64px;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #333;
+  border: 1px solid #555;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
 #el-panel.el-mobile .el-sec-input {
-  width: 56px;
+  width: 52px;
   min-height: 40px;
   font-size: 16px; /* <16px 時 iOS 聚焦輸入框會自動縮放頁面 */
 }
@@ -911,12 +1038,18 @@
   font-size: 14px;
 }
 
-/* 浮球：面板隱藏時重新叫出的入口 */
+/* 進階區（詞義／詞庫）：桌面版 display: contents，攤平在面板裡，外觀跟以前一模一樣；
+   手機版由 content.js 的 updateMoreSection() 收起／展開。 */
+.el-panel-more {
+  display: contents;
+}
+
+/* 浮球：面板收起或停用時重新叫出來的入口。它也在 dock 裡，所以永遠不會壓到字幕
+   或提問視窗 —— 以前它是 position: fixed，收合面板之後就疊在提問的送出鈕上。 */
 .el-fab {
-  position: fixed;
-  right: 12px;
-  bottom: calc(84px + env(safe-area-inset-bottom));
-  z-index: 3000;
+  align-self: flex-end;
+  flex: 0 0 auto;
+  margin: 8px 12px;
   width: 48px;
   height: 48px;
   border-radius: 50%;
@@ -930,40 +1063,29 @@
   cursor: pointer;
 }
 
-/* 字幕：bottom sheet（bottom 由 content.js 依面板高度動態設定，疊在面板上方） */
-#el-sidebar.el-mobile {
-  left: 0;
-  right: 0;
-  top: auto;
-  bottom: 0;
-  width: 100%;
-  height: 40vh;
-  border-left: none;
-  border-top: 1px solid rgba(255, 255, 255, 0.15);
-  border-radius: 12px 12px 0 0;
-}
-
+/* 字幕視窗有兩條固定的 chrome（標題列 + 工具列），在 dock 裡它們加起來就吃掉這格
+   一半的高度。這裡把兩條都壓薄 —— 這些鈕都是點一下就好的，不是精聽時要連按的鍵。 */
 #el-sidebar.el-mobile .el-sidebar-header {
-  padding: 10px 12px;
+  padding: 6px 12px;
 }
 
 #el-sidebar.el-mobile .el-btn {
-  min-height: 36px;
+  min-height: 32px;
   min-width: 44px;
 }
 
 #el-sidebar.el-mobile .el-track-select {
-  min-height: 36px;
+  min-height: 32px;
   font-size: 14px;
 }
 
 #el-sidebar.el-mobile .el-sidebar-tools {
-  padding: 8px 12px;
+  padding: 4px 12px;
 }
 
 #el-sidebar.el-mobile #el-trans-all,
 #el-sidebar.el-mobile #el-trans-clear {
-  min-height: 36px;
+  min-height: 32px;
   font-size: 14px;
 }
 
@@ -1206,16 +1328,7 @@
   cursor: default;
 }
 
-/* 手機版：貼在底部當 bottom sheet，不拖曳也不拉大小 */
-#el-ask.el-mobile {
-  left: 0;
-  right: 0;
-  bottom: 0;
-  width: auto;
-  height: 60vh;
-  border-radius: 12px 12px 0 0;
-}
-
+/* 手機版：#el-dock 的子元素，位置與高度都由 dock 那組規則決定，這裡只留內容細節 */
 #el-ask.el-mobile .el-ask-header {
   cursor: default;
 }

@@ -16,6 +16,12 @@
   // m.youtube.com（手機版頁面，經 userscript 注入）：player root 同樣是 #movie_player、
   // 同一支 player JS，但控制列 DOM、導航事件與操作方式（觸控）不同
   const IS_MOBILE_YT = location.hostname === 'm.youtube.com';
+  // 手機版 dock 的分割比例上下限：另一邊至少留兩成。拖到底等於把它關掉，
+  // 但關掉有專門的按鈕，拖曳不該偷偷做這件事。
+  const SPLIT_MIN = 0.2;
+  const SPLIT_MAX = 0.8;
+  const DOCK_MIN_H = 200;    // 影片再高（橫置）dock 也留這麼多，否則等於沒得用
+  const DOCK_MAX_VH = 0.8;   // 量不到影片時的保險：dock 不吃掉整片畫面
 
   const state = {
     enabled: true,        // false = 全部功能停用，回到 YouTube 原生行為
@@ -34,6 +40,8 @@
     trackIndex: -1,
     sidebarOpen: false,
     autoScroll: true,
+    mobileSplit: 0.5,     // 手機版 dock 裡字幕視窗分到的高度比例（其餘給提問視窗）
+    mobileMore: false,    // 手機版面板的進階區（詞義／詞庫）是否展開
     panelHidden: false,   // 工具列圖示的整體隱藏（連 EL 圓鈕一起收掉）
     panelCollapsed: false,// 標題列眼睛鈕的收合：面板縮成一顆 EL 圓鈕
     panelPos: null,       // {left, top}，null 表示用預設右下角
@@ -59,6 +67,8 @@
       if (typeof s.seekSec === 'number') state.seekSec = normalizeSeekSec(s.seekSec);
       if (typeof s.sidebarOpen === 'boolean') state.sidebarOpen = s.sidebarOpen;
       if (typeof s.autoScroll === 'boolean') state.autoScroll = s.autoScroll;
+      if (typeof s.mobileSplit === 'number') state.mobileSplit = clamp(s.mobileSplit, SPLIT_MIN, SPLIT_MAX);
+      if (typeof s.mobileMore === 'boolean') state.mobileMore = s.mobileMore;
       if (typeof s.panelHidden === 'boolean') state.panelHidden = s.panelHidden;
       if (typeof s.panelCollapsed === 'boolean') state.panelCollapsed = s.panelCollapsed;
       if (typeof s.glossEnabled === 'boolean') state.glossEnabled = s.glossEnabled;
@@ -83,6 +93,8 @@
         seekSec: state.seekSec,
         sidebarOpen: state.sidebarOpen,
         autoScroll: state.autoScroll,
+        mobileSplit: state.mobileSplit,
+        mobileMore: state.mobileMore,
         panelHidden: state.panelHidden,
         panelCollapsed: state.panelCollapsed,
         panelPos: state.panelPos,
@@ -2895,7 +2907,7 @@
       grip.addEventListener('pointerdown', (e) => onGripDown(e, sidebar));
       sidebar.appendChild(grip);
     }
-    document.body.appendChild(sidebar);
+    mobileHost().appendChild(sidebar);
     if (!IS_MOBILE_YT) {
       applyDockedWidth(sidebar);
       makeDraggable(sidebar, header, { onGrab: floatSidebar, onDrop: saveSidebarBox });
@@ -2924,7 +2936,7 @@
     updateTransAllBtn();
     renderSegList();
     updatePickUI();
-    layoutMobileSheet();
+    layoutMobileDock();
   }
 
   // 字幕視窗預設是貼齊右側、滿版高度的側欄；一旦拖動就改成可自由擺放的浮動視窗。
@@ -3629,7 +3641,7 @@
     const form = el('div', 'el-ask-form');
     const input = el('textarea', 'el-ask-input');
     input.id = 'el-ask-input';
-    input.rows = 2;
+    input.rows = IS_MOBILE_YT ? 1 : 2;   // dock 裡每一列都在跟答案搶高度
     input.placeholder = '問點什麼…（Enter 送出，Shift+Enter 換行）';
     input.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
@@ -3648,7 +3660,7 @@
     form.append(input, sendBtn);
 
     box.append(header, ctxBar, list, chips, form);
-    document.body.appendChild(box);
+    mobileHost().appendChild(box);
 
     if (!IS_MOBILE_YT) {
       makeDraggable(box, header, { onDrop: saveAskBox });
@@ -3663,6 +3675,7 @@
     box.style.display = panelShown(state.askOpen) ? '' : 'none';
     renderAsk();
     updateUsageLabel();
+    layoutMobileDock();
   }
 
   // 與 content.css 的 .el-ask min-width/min-height 同步
@@ -3953,6 +3966,9 @@
 
     if (!ctx) {
       bar.append(el('span', 'el-ask-ctx-empty', '尚未選取內容 —— 也可以直接發問'), pick);
+      // 手機版整條收掉：「還沒選」從空白本身就看得出來，而圈選還有字幕列上的
+      // 「問」可以進來 —— 留著只是拿答案的高度去講一句廢話。
+      bar.style.display = IS_MOBILE_YT ? 'none' : '';
       updatePickUI();
       return;
     }
@@ -3973,6 +3989,7 @@
     clear.title = '清除所選內容與這場對話';
     clear.addEventListener('click', () => resetAsk());
 
+    bar.style.display = '';
     bar.append(time, text, pick, clear);
     updatePickUI();
   }
@@ -4046,7 +4063,10 @@
     const speedReset = el('button', 'el-btn', '1x');
     speedReset.title = '恢復 1.0x（快捷鍵 R）';
     speedReset.addEventListener('click', () => setSpeed(1));
-    speedRow.append(el('span', 'el-label', '速度'), speedDown, speedVal, speedUp, speedReset);
+    // 桌面版一列速度、一列跳轉，各自帶標籤；手機版併成一列並拿掉兩個標籤與 1x 鈕。
+    // dock 的高度是跟影片搶來的，面板每少一列，字幕與提問就各多分到半列。
+    // 1x 沒有不見 —— 速度讀數本身就是「按一下回 1.00x」，手機版在 CSS 裡把它畫成
+    // 看得出來可以按的樣子（手機沒有 tooltip，只能靠外觀講）。
 
     // 快進快退列
     const seekRow = el('div', 'el-row');
@@ -4064,7 +4084,15 @@
     const fwd = el('button', 'el-btn', '»');
     fwd.title = '快進（快捷鍵 X）';
     fwd.addEventListener('click', () => seekBy(state.seekSec));
-    seekRow.append(el('span', 'el-label', '跳轉'), back, secInput, el('span', 'el-label', 's'), fwd);
+    if (IS_MOBILE_YT) {
+      speedVal.classList.add('el-speed-reset');
+      speedVal.title = '恢復 1.0x';
+      speedVal.addEventListener('click', () => setSpeed(1));
+      speedRow.append(speedDown, speedVal, speedUp, back, secInput, fwd);
+    } else {
+      speedRow.append(el('span', 'el-label', '速度'), speedDown, speedVal, speedUp, speedReset);
+      seekRow.append(el('span', 'el-label', '跳轉'), back, secInput, el('span', 'el-label', 's'), fwd);
+    }
 
     // 循環列
     const loopRow = el('div', 'el-row');
@@ -4156,16 +4184,48 @@
     hideBtn.title = IS_MOBILE_YT ? '收合面板（點右下角浮球展開）' : '收合面板（縮成一顆 EL 圓鈕，點它展開）';
     hideBtn.addEventListener('click', () => collapsePanel(true));
     const btns = el('div', 'el-panel-btns');
+    if (IS_MOBILE_YT) {
+      // 手機版把「逐句字幕／AI 提問」從獨立一列搬到標題列。dock 的高度是跟影片
+      // 搶來的，面板每少一列，字幕與提問就各多分到半列 —— 而這兩顆只是開關，
+      // 佔滿一整列的寬度換不到任何東西。
+      const subChip = el('button', 'el-btn el-close-btn', '字幕');
+      subChip.id = 'el-sub-chip';
+      subChip.title = '開關字幕視窗（快捷鍵 U）';
+      subChip.addEventListener('click', () => toggleSidebar());
+      const askChip = el('button', 'el-btn el-close-btn', '提問');
+      askChip.id = 'el-ask-chip';
+      askChip.title = '開關 AI 提問視窗（快捷鍵 H）';
+      askChip.addEventListener('click', () => toggleAsk());
+      const moreBtn = el('button', 'el-btn el-close-btn', '⋯');
+      moreBtn.id = 'el-more-btn';
+      moreBtn.title = '詞義與詞庫';
+      moreBtn.addEventListener('click', () => {
+        state.mobileMore = !state.mobileMore;
+        saveSettings();
+        updateMoreSection();
+      });
+      btns.append(subChip, askChip, moreBtn);
+    }
     btns.append(powerBtn, hideBtn);
     header.append(title, btns);
 
     // 標題列以外的內容包一層：面板被拉小的時候捲的是這一層，不是面板本身。
     // 直接讓面板自己捲的話，捲軸會壓在最右緣與最下緣，也就是壓在三個拉大小的
     // 把手上 —— 面板一縮小就只剩左上角拉得動，等於自己把自己鎖住。
+    // 進階區：桌面版的 CSS 是 display: contents，攤平在面板裡，外觀跟以前一模一樣；
+    // 手機版預設收起來，按標題列的 ⋯ 才展開。
+    const more = el('div', 'el-panel-more');
+    more.id = 'el-panel-more';
+    more.append(glossRow, statusRow, cacheRow);
+
     const body = el('div', 'el-panel-body');
-    body.append(speedRow, seekRow, loopRow, subRow, glossRow, statusRow, cacheRow);
+    body.append(speedRow);
+    if (!IS_MOBILE_YT) body.append(seekRow);   // 手機版併進速度那一列了
+    body.append(loopRow);
+    if (!IS_MOBILE_YT) body.append(subRow);    // 手機版這兩顆搬到標題列了
+    body.append(more);
     panel.append(header, body);
-    document.body.appendChild(panel);
+    mobileHost().appendChild(panel);
     updateUsageLabel();
     updateGlossButtons();
     updateCacheLabel();
@@ -4194,9 +4254,9 @@
       // 圓鈕位置只有在面板還看得見時量得到，所以趁隱藏之前先補上
       if (!state.miniPos) state.miniPos = miniAnchor(panel);
     }
+    updateMoreSection();
     updatePanel();
     applyPanelVisibility();
-    layoutMobileSheet();
   }
 
   // ---------- 手機版：浮球與 bottom sheet 排版 ----------
@@ -4212,7 +4272,7 @@
         showPanel();
       }
     });
-    document.body.appendChild(fab);
+    mobileHost().appendChild(fab);
     updateFab();
   }
 
@@ -4226,14 +4286,144 @@
     fab.title = state.enabled ? '開啟 EchoLoop 面板' : '啟用 EchoLoop';
   }
 
-  // 手機版字幕抽屜疊在面板上方：把 bottom 撐到面板高度
-  function layoutMobileSheet() {
+  // ---------- 手機版：底部 dock ----------
+  //
+  // 字幕、提問、控制面板三個視窗以前各自 position: fixed、bottom: 0，靠「把字幕的
+  // bottom 撐到面板高度」互相閃避。三個都開的時候它們加起來超過一整個螢幕高，影片
+  // 被壓到只剩最上面一條 —— 而精聽本來就要一邊看畫面一邊看字幕，等於把工具的用途
+  // 弄丟了。
+  //
+  // 現在三個都是同一個 flex 欄（#el-dock）的子元素：dock 的高度是「影片下緣到螢幕
+  // 底」，影片因此一定露得出來；字幕與提問用 flex-grow 分剩下的高度，中間那條拖著
+  // 調比例。視覺順序用 CSS order 定死，不看 append 的先後 —— 三個視窗的建立時機
+  // 不一定（換影片只重建字幕、面板重建時提問視窗可能還不存在）。
+  function mobileHost() {
+    if (!IS_MOBILE_YT) return document.body;
+    let dock = document.getElementById('el-dock');
+    if (!dock) {
+      dock = el('div', 'el-dock');
+      dock.id = 'el-dock';
+      dock.appendChild(buildDockSplit());
+      document.body.appendChild(dock);
+    }
+    return dock;
+  }
+
+  function buildDockSplit() {
+    const split = el('div', 'el-dock-split');
+    split.id = 'el-dock-split';
+    split.title = '拖曳調整字幕與提問的高度比例';
+    split.appendChild(el('div', 'el-dock-split-bar'));
+    split.addEventListener('pointerdown', onSplitDown);
+    return split;
+  }
+
+  // 拖曳存的是比例不是高度：轉向或換一支螢幕不同大小的手機，比例還說得通，px 不會。
+  function onSplitDown(e) {
+    const sidebar = document.getElementById('el-sidebar');
+    const ask = document.getElementById('el-ask');
+    if (!sidebar || !ask) return;
+    const startH = sidebar.getBoundingClientRect().height;
+    const total = startH + ask.getBoundingClientRect().height;
+    if (total <= 0) return;
+    e.preventDefault();
+    const split = e.currentTarget;
+    const startY = e.clientY;
+    split.setPointerCapture(e.pointerId);
+    const onMove = (ev) => {
+      state.mobileSplit = clamp((startH + ev.clientY - startY) / total, SPLIT_MIN, SPLIT_MAX);
+      applyDockSplit();
+    };
+    const onUp = () => {
+      split.removeEventListener('pointermove', onMove);
+      split.removeEventListener('pointerup', onUp);
+      split.removeEventListener('pointercancel', onUp);
+      saveSettings();
+    };
+    split.addEventListener('pointermove', onMove);
+    split.addEventListener('pointerup', onUp);
+    split.addEventListener('pointercancel', onUp);
+  }
+
+  function applyDockSplit() {
     if (!IS_MOBILE_YT) return;
     const sidebar = document.getElementById('el-sidebar');
-    if (!sidebar) return;
-    const panel = document.getElementById('el-panel');
-    const shown = panel && !state.panelHidden && !state.panelCollapsed;
-    sidebar.style.bottom = `${shown ? panel.offsetHeight : 0}px`;
+    const ask = document.getElementById('el-ask');
+    if (sidebar) sidebar.style.flexGrow = String(state.mobileSplit);
+    if (ask) ask.style.flexGrow = String(1 - state.mobileSplit);
+  }
+
+  // 影片下緣。捲動之後播放器會被捲出畫面，那時量到的 bottom 是負的，拿去算 dock
+  // 高度會讓面板忽然抽長到蓋住整片畫面 —— 所以只在播放器還貼在上緣時才更新，
+  // 其餘時候沿用上次量到的值。
+  let lastVideoBottom = 0;
+  let dockObserver = null;
+
+  function mobileVideoBottom() {
+    const player = document.getElementById('movie_player') || document.getElementById('player');
+    if (player) {
+      const r = player.getBoundingClientRect();
+      if (r.height > 0 && r.top >= -1) lastVideoBottom = r.bottom;
+      if (!dockObserver) {
+        // 影片載入、轉向、進出全螢幕都會改播放器高度，而這幾件事沒有可靠的事件
+        dockObserver = new ResizeObserver(() => layoutMobileDock());
+        dockObserver.observe(player);
+      }
+    }
+    // 還沒量到過（播放器尚未出現）：先當作直式的 16:9 播放器加上 YouTube 標頭
+    return lastVideoBottom || Math.round(window.innerHeight * 0.34);
+  }
+
+  // 換影片時播放器節點會被換掉，舊的 observer 還盯著已經卸下的節點，量到的
+  // 是永遠不會再變的舊尺寸
+  function resetDockObserver() {
+    if (dockObserver) dockObserver.disconnect();
+    dockObserver = null;
+    lastVideoBottom = 0;
+  }
+
+  function layoutMobileDock() {
+    if (!IS_MOBILE_YT) return;
+    const dock = document.getElementById('el-dock');
+    if (!dock) return;
+    const shown = (id) => {
+      const node = document.getElementById(id);
+      return node && node.style.display !== 'none' ? node : null;
+    };
+    const sidebar = shown('el-sidebar');
+    const ask = shown('el-ask');
+    const panel = shown('el-panel');
+    const fab = shown('el-fab');
+    if (!sidebar && !ask && !panel && !fab) {
+      dock.style.display = 'none';
+      return;
+    }
+    dock.style.display = '';
+    // 只剩浮球的時候 dock 不該長得像一條工具列 —— 去掉底色與邊框，看起來就只是
+    // 一顆浮在右下角的球，那本來就是它的角色。
+    dock.classList.toggle('el-dock-bare', !sidebar && !ask && !panel);
+
+    const h = Math.round(Math.min(
+      Math.max(DOCK_MIN_H, window.innerHeight - mobileVideoBottom() - 4),
+      window.innerHeight * DOCK_MAX_VH));
+    // 只有字幕／提問需要「填滿剩下的高度」才給定高。否則高度交給內容自己撐 ——
+    // 不然一個只有三列的面板底下會拖著一大片空白，把影片下方的頁面整片擋住。
+    dock.style.height = (sidebar || ask) ? `${h}px` : 'auto';
+    dock.style.maxHeight = `${h}px`;
+
+    // 分隔線只有兩個都開著才有意義：剩一個的時候它會 flex 到滿，沒有比例可調
+    const split = document.getElementById('el-dock-split');
+    if (split) split.style.display = (sidebar && ask) ? '' : 'none';
+    applyDockSplit();
+  }
+
+  function updateMoreSection() {
+    const more = document.getElementById('el-panel-more');
+    // 桌面版永遠攤開（CSS 是 display: contents）；只有手機版收起來
+    if (more) more.style.display = (!IS_MOBILE_YT || state.mobileMore) ? '' : 'none';
+    const btn = document.getElementById('el-more-btn');
+    if (btn) btn.classList.toggle('el-btn-on', state.mobileMore);
+    layoutMobileDock();
   }
 
   // 拖曳後的落點：不要求整個視窗都在畫面內（字幕視窗可能比視埠還高，
@@ -4427,6 +4617,7 @@
       if (IS_MOBILE_YT) {
         buildFab();
         updateFab();
+        layoutMobileDock();
       } else {
         const fab = document.getElementById('el-fab');
         if (fab) fab.remove();
@@ -4501,7 +4692,8 @@
     if (state.panelHidden) hideGloss();
     updateMini();
     updateFab();
-    layoutMobileSheet();
+    updateChips();
+    layoutMobileDock();
   }
 
   // 收合後的 EL 圓鈕（桌面版；手機版用右下角的浮球）
@@ -4569,6 +4761,15 @@
     if (!state.miniPos || pos.left !== state.miniPos.left || pos.top !== state.miniPos.top) {
       state.miniPos = pos;
       saveSettings();
+    }
+  }
+
+  // 標題列的字幕／提問開關要跟著視窗狀態亮暗。整體隱藏時兩個視窗都不在畫面上，
+  // 使用者只剩這兩顆鈕的顏色可以判斷「原本開著的是哪幾個」。
+  function updateChips() {
+    for (const [id, on] of [['el-sub-chip', state.sidebarOpen], ['el-ask-chip', state.askOpen]]) {
+      const btn = document.getElementById(id);
+      if (btn) btn.classList.toggle('el-btn-on', on);
     }
   }
 
@@ -4768,10 +4969,11 @@
 
   function onNavigate() {
     teardownPageState();
+    resetDockObserver();
     if (isWatchPage()) {
       initPage();
     } else {
-      for (const id of ['el-panel', 'el-sidebar', 'el-fab', 'el-mini', 'el-gloss']) {
+      for (const id of ['el-dock', 'el-panel', 'el-sidebar', 'el-ask', 'el-fab', 'el-mini', 'el-gloss']) {
         const node = document.getElementById(id);
         if (node) node.remove();
       }
@@ -4810,7 +5012,7 @@
   window.addEventListener('resize', () => {
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => {
-      if (IS_MOBILE_YT) return;
+      if (IS_MOBILE_YT) { layoutMobileDock(); return; }
       const panel = document.getElementById('el-panel');
       if (panel && panel.style.display !== 'none') applyPanelBox(panel);
       const sidebar = document.getElementById('el-sidebar');
@@ -4820,6 +5022,8 @@
     }, 200);
   });
   if (IS_MOBILE_YT) {
+    // iOS Safari 轉向時不一定會發 resize，發的時候量到的還是舊尺寸 —— 延一拍再算
+    window.addEventListener('orientationchange', () => setTimeout(layoutMobileDock, 300));
     installMobileNavigationHooks();
   } else {
     document.addEventListener('yt-navigate-finish', onNavigate);
