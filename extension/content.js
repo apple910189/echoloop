@@ -543,7 +543,7 @@
   const SEEDED_KEY = 'echoloop-cloud-seeded';
 
   function seedLocalToCloud() {
-    if (glossState.hasBridge !== true) return;
+    if (!hasCloud()) return;
     try {
       if (localStorage.getItem(SEEDED_KEY)) return;
     } catch (e) { return; }
@@ -574,7 +574,7 @@
   }
 
   async function pullLocalState() {
-    if (glossState.hasBridge !== true) return;
+    if (!hasCloud()) return;
     seedLocalToCloud();
     const res = await callBridge({ type: 'pulledState' }, CLOUD_TIMEOUT_MS);
     const pulled = res && res.ok && res.state;
@@ -1187,6 +1187,10 @@
     wordlist: null,       // 打包的常用字表（word → 詞義）
     hasBridge: null,      // null = 還沒探測
     bridgeCode: '',       // 最後一次探測失敗的原因，顯示在錯誤訊息裡
+    // 這座橋有沒有附帶儲存層。擴充功能那側有 chrome.storage 與雲端同步；iOS 的
+    // 原生橋只做 LLM 請求，所以快取要留在 IndexedDB，而且不能去呼叫沒人接的
+    // 儲存訊息 —— 那些呼叫不會報錯，只會每次都逾時，把每個動作拖慢好幾秒。
+    bridgeStore: false,
     hasKey: false,
     runId: 0,             // 換影片時遞增，用來取消還在跑的預跑
     status: '',           // 顯示在面板上的狀態文字
@@ -1231,7 +1235,102 @@
     bridgePending.clear();
   });
 
+  // ---------- iOS：原生橋接 ----------
+  //
+  // iOS app 是 WKWebView 殼，沒有擴充功能、也沒有 bridge.js，所以 postMessage 那條路
+  // 永遠沒人接 —— callBridge 每次都等到逾時回 notransport，使用者看到的是「此環境不
+  // 支援翻譯」。
+  //
+  // 這裡改由 Swift 當橋，但 Swift 只做一件事：帶著 API 金鑰把請求送出去。prompt、
+  // schema、錯誤對應全部留在 llm.js，而那支同時被擴充功能與這裡載入 —— 兩邊的答案
+  // 因此不可能不一致。金鑰存 iOS Keychain，永遠不進網頁環境，理由跟 bridge.js 當初
+  // 「key 只存在 service worker 那側」完全一樣，只是換了個地方放。
+  //
+  // 儲存層刻意不接：那會變成 26 種訊息各寫一次原生實作，而它們大多只是快取。
+  // getKeyState 回 store:false，content.js 就把快取留在 IndexedDB。
+  const nativeBridge = makeNativeBridge();
+
+  function makeNativeBridge() {
+    const handlers = window.webkit && window.webkit.messageHandlers;
+    const port = handlers && handlers.echoloop;
+    // 在 iOS Safari 裡 window.webkit 也存在，但沒有我們註冊的那個 handler。
+    // EchoLoopLLM 則是 build_userscript.py 內嵌進來的；擴充功能的頁面環境沒有它。
+    if (!port || typeof EchoLoopLLM === 'undefined') return null;
+
+    const pending = new Map();
+    let seq = 0;
+
+    // Swift 完成之後回呼這裡。掛在 window 上是唯一選擇 —— WKWebView 的
+    // evaluateJavaScript 只碰得到全域。
+    window.__echoloopNative = {
+      resolve(reqId, res) {
+        const entry = pending.get(reqId);
+        if (!entry) return;
+        pending.delete(reqId);
+        clearTimeout(entry.timer);
+        entry.resolve(res);
+      },
+      reject(reqId, message, code) {
+        const entry = pending.get(reqId);
+        if (!entry) return;
+        pending.delete(reqId);
+        clearTimeout(entry.timer);
+        entry.reject(Object.assign(new Error(message || '原生橋接失敗'), { code: code || 'net' }));
+      },
+    };
+
+    function ask(type, payload, timeoutMs) {
+      return new Promise((resolve, reject) => {
+        const reqId = `n-${seq++}`;
+        const timer = setTimeout(() => {
+          pending.delete(reqId);
+          reject(Object.assign(new Error('原生橋接逾時'), { code: 'net' }));
+        }, timeoutMs);
+        pending.set(reqId, { resolve, reject, timer });
+        try {
+          port.postMessage(Object.assign({ reqId, type }, payload));
+        } catch (e) {
+          pending.delete(reqId);
+          clearTimeout(timer);
+          reject(Object.assign(e, { code: 'net' }));
+        }
+      });
+    }
+
+    // llm.js 要的 send()。它是唯一碰得到金鑰的地方，而那個地方在 Swift 那側。
+    // 逾時給得比 callBridge 的預設寬：提問開了 thinking 之後一分鐘以上很正常，
+    // 而這條路徑沒有 service worker 休眠的問題，等下去是安全的。
+    const llm = EchoLoopLLM.createLlm((body) => ask('anthropic', { body }, 180000));
+
+    async function call(payload) {
+      const type = payload && payload.type;
+      try {
+        if (type === 'getKeyState') {
+          const res = await ask('keyState', {}, 5000);
+          return { ok: true, hasKey: Boolean(res && res.hasKey), store: false };
+        }
+        if (type === 'gloss') return await llm.requestGloss(payload.entries);
+        if (type === 'translate') return await llm.requestTranslate(payload.items);
+        if (type === 'ask') return await llm.requestAsk(payload);
+      } catch (e) {
+        return { ok: false, code: (e && e.code) || 'net', error: String((e && e.message) || e) };
+      }
+      // 其餘都是儲存／雲端訊息。直接回 nostore，不要讓它們去等逾時 —— 呼叫端多半
+      // 不看回傳值（cloudPush 就是），結果會是每個動作都莫名其妙卡上好幾秒。
+      return { ok: false, code: 'nostore' };
+    }
+
+    console.info('[EchoLoop] 使用 iOS 原生橋接：金鑰在 app 端，快取走 IndexedDB');
+    return { call };
+  }
+
+  // 雲端同步住在 service worker 裡，所以它跟儲存層是同一個能力
+  function hasCloud() {
+    return glossState.hasBridge === true && glossState.bridgeStore;
+  }
+
   function callBridge(payload, timeoutMs = BRIDGE_TIMEOUT_MS) {
+    if (nativeBridge) return nativeBridge.call(payload);
     return new Promise((resolve) => {
       const reqId = `el-${Date.now()}-${bridgeSeq++}`;
       const timer = setTimeout(() => {
@@ -1257,7 +1356,7 @@
   // 什麼都不做。所有呼叫點都不檢查回傳值，也不該檢查。
   function cloudPush(items) {
     if (!items || !items.length) return;
-    if (glossState.hasBridge !== true) return;
+    if (!hasCloud()) return;
     try {
       callBridge({ type: 'syncPush', items }, CLOUD_TIMEOUT_MS);
     } catch (e) { /* 上傳失敗不該影響任何看得見的東西 */ }
@@ -1289,6 +1388,7 @@
       if (res && res.ok) {
         glossState.hasBridge = true;
         glossState.hasKey = Boolean(res.hasKey);
+        glossState.bridgeStore = Boolean(res.store);
         glossState.bridgeCode = '';
         return true;
       }
@@ -1431,8 +1531,9 @@
   const MIGRATED_KEY = 'echoloop-gloss-migrated';
   const CACHE_TIMEOUT_MS = 20000;
 
+  // 「有橋」不等於「有儲存層」。iOS 的原生橋只做 LLM 請求，快取仍然走 IndexedDB。
   function cacheBackend() {
-    return glossState.hasBridge === true ? 'ext' : 'idb';
+    return (glossState.hasBridge === true && glossState.bridgeStore) ? 'ext' : 'idb';
   }
 
   // 把舊的 IndexedDB 資料搬進擴充功能空間。合併式寫入，重跑不會有副作用 ——
@@ -1791,7 +1892,11 @@
   // 阻擋 LLM 查詢的原因（沒有就回 null）。詞義 hover 與整句翻譯共用同一組判斷。
   function llmBlockReason() {
     if (!glossState.hasBridge) return noBridgeMsg('查詢');
-    if (!glossState.hasKey) return '請先設定金鑰：.env 加 ANTHROPIC_API_KEY，再跑 tools/sync_key.py';
+    if (!glossState.hasKey) {
+      return nativeBridge
+        ? '請先在 EchoLoop app 裡輸入 Anthropic API 金鑰（右下角面板的 ⋯ → 金鑰）'
+        : '請先設定金鑰：.env 加 ANTHROPIC_API_KEY，再跑 tools/sync_key.py';
+    }
     if (glossState.disabled) return '金鑰驗證失敗，請檢查 .env';
     if (Date.now() < glossState.pausedUntil) return '查詢暫停中（速率限制）';
     if (!checkDailyCap()) return '已達今日查詢上限';
@@ -5085,5 +5190,10 @@
     state, loadCues, setSpeed, togglePanel, collapsePanel, setEnabled, debugKeys,
     readUsage, recordUsage, askContextBlock, askState, askCue,
     loadAskCache, askCacheState, PRICES, ASK_MODELS,
+    // 橋接那幾個給 tools/test_native_bridge.js 用。iOS 那條路徑的另一半在 Swift
+    // 裡，這台機器上跑不到，所以網頁這半必須測得起來 —— 少了這幾個出口就只能
+    // 靠整套 DOM 互動去間接觸發，那種測試壞掉時看不出是哪裡壞。
+    callBridge, probeBridge, glossState, cacheBackend, hasCloud,
+    nativeBridge: Boolean(nativeBridge),
   };
 })();

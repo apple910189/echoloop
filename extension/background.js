@@ -1148,8 +1148,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 
   if (msg.type === 'getKeyState') {
-    // 只回報有沒有設定，永遠不回傳 key 本身
-    getKey().then(k => sendResponse({ ok: true, hasKey: Boolean(k) }));
+    // 只回報有沒有設定，永遠不回傳 key 本身。
+    // store 是給 content.js 判斷「這座橋有沒有附帶儲存層」用的：擴充功能這側有
+    // chrome.storage 與雲端同步，iOS 的原生橋只做 LLM 請求，那邊會回 false，
+    // content.js 就把快取留在 IndexedDB、不去呼叫根本沒人接的儲存訊息。
+    getKey().then(k => sendResponse({ ok: true, hasKey: Boolean(k), store: true }));
     return true;
   }
 

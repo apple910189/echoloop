@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""把 extension/ 的 content.js + content.css 打包成 dist/echoloop.user.js。
+"""把 extension/ 的 llm.js + content.js + content.css 打包成 dist/echoloop.user.js。
 
 用途：iPhone（Safari + Userscripts app）與其他 userscript 管理器（Tampermonkey）安裝。
 單一程式碼源：不改寫 content.js 本身，只加 metadata 頭並把 CSS 以 <style> 注入
@@ -21,6 +21,11 @@ def main():
     manifest = json.loads((EXT / "manifest.json").read_text(encoding="utf-8"))
     content_js = (EXT / "content.js").read_text(encoding="utf-8")
     content_css = (EXT / "content.css").read_text(encoding="utf-8")
+    # LLM 請求層。擴充功能是 service worker 用 importScripts 載它；這裡沒有
+    # service worker，所以直接接在 content.js 前面 —— 它會把 EchoLoopLLM 掛上
+    # window，content.js 的原生橋接（iOS）就拿得到。少了這一段，手機版的翻譯與
+    # 提問會靜靜地退回「沒有橋」的路徑。
+    llm_js = (EXT / "llm.js").read_text(encoding="utf-8")
 
     # 版本號單一來源：content.js 的 ECHOLOOP_VERSION，同步回 manifest.json
     m = re.search(r"ECHOLOOP_VERSION = '([\d.]+)'", content_js)
@@ -61,7 +66,7 @@ def main():
 
     DIST.mkdir(exist_ok=True)
     out = DIST / "echoloop.user.js"
-    out.write_text(header + css_inject + "\n" + content_js, encoding="utf-8")
+    out.write_text(header + css_inject + "\n" + llm_js + "\n" + content_js, encoding="utf-8")
     print(f"OK: {out.relative_to(ROOT)} ({out.stat().st_size} bytes)")
 
 
