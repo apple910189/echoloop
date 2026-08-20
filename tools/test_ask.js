@@ -22,6 +22,14 @@ function check(name, cond, extra) {
 // ---------- 第一段：background.js 送出去的請求 ----------
 
 const bgSrc = fs.readFileSync(__dirname + '/../extension/background.js', 'utf8');
+// background.js 在真的 service worker 裡是用 importScripts('llm.js') 把 LLM 請求層
+// 載進同一個全域範圍的。這裡沒有 importScripts，所以自己載一次再當參數傳進去 ——
+// 少了這一步，background.js 會退回 code:'nollm' 的樁，而測試看起來只是「回傳怪怪的」。
+const EchoLoopLLM = (() => {
+  const scope = {};
+  new Function('self', fs.readFileSync(__dirname + '/../extension/llm.js', 'utf8'))(scope);
+  return scope.EchoLoopLLM;
+})();
 
 const sent = [];      // 每一次打到 API 的 body
 const extStore = new Map();   // 假的 chrome.storage.local（提問快取住在這裡）
@@ -68,23 +76,28 @@ const fakeFetch = async (url, opts) => {
   // 設成 promise 就能把某一次回覆卡在半路，用來測「答案回來時使用者已經走開了」。
   // 靠數 tick 猜時機是不可靠的：快取載入、探測橋接各要幾個 tick，改一行就會漂掉。
   if (fetchGate) await fetchGate;
+  const payload = {
+    content: [
+      { type: 'thinking', thinking: '' },
+      { type: 'text', text: '這裡的 "cook" 是俚語，指做得很好。' },
+    ],
+    stop_reason: 'end_turn',
+    usage: { input_tokens: 1200, output_tokens: 80 },
+  };
+  // text() 與 json() 都要有。真的 Response 兩個都給，而 background.js 的
+  // sendToAnthropic 讀的是 text()（llm.js 那側才 JSON.parse）—— 替身少一個方法，
+  // 症狀是「提問回 code:'net'」，看起來完全像是網路出問題。
   return {
     ok: true,
     status: 200,
     headers: { get: () => null },
-    json: async () => ({
-      content: [
-        { type: 'thinking', thinking: '' },
-        { type: 'text', text: '這裡的 "cook" 是俚語，指做得很好。' },
-      ],
-      stop_reason: 'end_turn',
-      usage: { input_tokens: 1200, output_tokens: 80 },
-    }),
+    text: async () => JSON.stringify(payload),
+    json: async () => payload,
   };
 };
 
-new Function('chrome', 'fetch', 'console', bgSrc)(
-  chrome, fakeFetch, { ...console, info() {}, warn() {}, error() {} },
+new Function('chrome', 'fetch', 'console', 'EchoLoopLLM', bgSrc)(
+  chrome, fakeFetch, { ...console, info() {}, warn() {}, error() {} }, EchoLoopLLM,
 );
 
 const send = (msg) => new Promise((resolve) => {

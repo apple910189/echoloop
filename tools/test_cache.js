@@ -11,6 +11,14 @@
 const fs = require('fs');
 
 const src = fs.readFileSync(__dirname + '/../extension/background.js', 'utf8');
+// background.js 在真的 service worker 裡是用 importScripts('llm.js') 把 LLM 請求層
+// 載進同一個全域範圍的。這裡沒有 importScripts，所以自己載一次再當參數傳進去 ——
+// 少了這一步，background.js 會退回 code:'nollm' 的樁，而測試看起來只是「回傳怪怪的」。
+const EchoLoopLLM = (() => {
+  const scope = {};
+  new Function('self', fs.readFileSync(__dirname + '/../extension/llm.js', 'utf8'))(scope);
+  return scope.EchoLoopLLM;
+})();
 
 const store = new Map();
 let listener = null;
@@ -44,7 +52,7 @@ const chrome = {
 };
 
 // background.js 開頭會讀 dev-key.json；測試不碰網路也不碰金鑰。
-new Function('chrome', 'fetch', 'console', src)(
+new Function('chrome', 'fetch', 'console', 'EchoLoopLLM', src)(
   chrome,
   async () => ({ ok: false, status: 404 }),
   { ...console, info() {}, warn() {} },

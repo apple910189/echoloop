@@ -16,6 +16,14 @@ const fs = require('fs');
 const contentSrc = fs.readFileSync(__dirname + '/../extension/content.js', 'utf8');
 const bgSrc = fs.readFileSync(__dirname + '/../extension/background.js', 'utf8');
 const sbSrc = fs.readFileSync(__dirname + '/../extension/supabase.js', 'utf8');
+// background.js 在真的 service worker 裡是用 importScripts('llm.js') 把 LLM 請求層
+// 載進同一個全域範圍的。這裡沒有 importScripts，所以自己載一次再當參數傳進去 ——
+// 少了這一步，background.js 會退回 code:'nollm' 的樁，而測試看起來只是「回傳怪怪的」。
+const EchoLoopLLM = (() => {
+  const scope = {};
+  new Function('self', fs.readFileSync(__dirname + '/../extension/llm.js', 'utf8'))(scope);
+  return scope.EchoLoopLLM;
+})();
 
 function slice(src, fromAnchor, toAnchor) {
   const a = src.indexOf(fromAnchor);
@@ -168,7 +176,7 @@ function makeStack() {
   const sandbox = {};
   const quiet = { ...console, warn() {}, info() {} };
   new Function('chrome', 'fetch', 'console', 'self', sbSrc)(chrome, fetch, quiet, sandbox);
-  new Function('chrome', 'fetch', 'console', 'self', bgSrc)(chrome, fetch, quiet, sandbox);
+  new Function('chrome', 'fetch', 'console', 'self', 'EchoLoopLLM', bgSrc)(chrome, fetch, quiet, sandbox, EchoLoopLLM);
 
   store.set('sbSession', {
     access_token: 'at', refresh_token: 'rt',

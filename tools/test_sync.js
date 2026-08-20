@@ -11,6 +11,14 @@
 const fs = require('fs');
 
 const src = fs.readFileSync(__dirname + '/../extension/supabase.js', 'utf8');
+// background.js 在真的 service worker 裡是用 importScripts('llm.js') 把 LLM 請求層
+// 載進同一個全域範圍的。這裡沒有 importScripts，所以自己載一次再當參數傳進去 ——
+// 少了這一步，background.js 會退回 code:'nollm' 的樁，而測試看起來只是「回傳怪怪的」。
+const EchoLoopLLM = (() => {
+  const scope = {};
+  new Function('self', fs.readFileSync(__dirname + '/../extension/llm.js', 'utf8'))(scope);
+  return scope.EchoLoopLLM;
+})();
 
 let failed = 0;
 function check(name, cond, extra) {
@@ -355,7 +363,7 @@ const session = (over = {}) => Object.assign({
     // supabase.js 先跑，把 EchoLoopSupabase 掛上 sandbox；background.js 的
     // importScripts 在 node 底下是 undefined，所以它會跳過載入而直接用這一份。
     new Function('chrome', 'fetch', 'console', 'self', src)(chrome, fetch, quiet, sandbox);
-    new Function('chrome', 'fetch', 'console', 'self', bgSrc)(chrome, fetch, quiet, sandbox);
+    new Function('chrome', 'fetch', 'console', 'self', 'EchoLoopLLM', bgSrc)(chrome, fetch, quiet, sandbox, EchoLoopLLM);
 
     if (signedIn) store.set('sbSession', session());
 
