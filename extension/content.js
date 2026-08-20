@@ -4345,12 +4345,19 @@
     split.addEventListener('pointercancel', onUp);
   }
 
+  // flex-grow 分的是「剩餘空間 × 自己的 grow ÷ 全部 grow 的總和」。只有一格看得見時
+  // 還給它 0.5，總和就是 0.5，它只長到剩餘空間的一半 —— 另一半變成 dock 底部一片
+  // 對不上任何東西的空白，而 dock 有底色，那片空白會實心蓋住影片下方的頁面。
+  // 所以 grow 一定要在**看得見的那幾格之間**加總為 1。
   function applyDockSplit() {
     if (!IS_MOBILE_YT) return;
     const sidebar = document.getElementById('el-sidebar');
     const ask = document.getElementById('el-ask');
-    if (sidebar) sidebar.style.flexGrow = String(state.mobileSplit);
-    if (ask) ask.style.flexGrow = String(1 - state.mobileSplit);
+    const sideOn = sidebar && sidebar.style.display !== 'none';
+    const askOn = ask && ask.style.display !== 'none';
+    const both = sideOn && askOn;
+    if (sidebar) sidebar.style.flexGrow = String(both ? state.mobileSplit : 1);
+    if (ask) ask.style.flexGrow = String(both ? 1 - state.mobileSplit : 1);
   }
 
   // 影片下緣。捲動之後播放器會被捲出畫面，那時量到的 bottom 是負的，拿去算 dock

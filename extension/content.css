@@ -870,7 +870,10 @@
   flex-direction: column;
   box-sizing: border-box;
   padding-bottom: env(safe-area-inset-bottom);
-  background: rgba(16, 16, 16, 0.96);
+  /* 不透明。半透明在桌面那種浮動小視窗上很好看，但 dock 是貼滿寬度的一大塊，底下
+     透出來的是 YouTube 的推薦影片與留言 —— 那些字剛好落在分隔線與面板的空白處，
+     看起來像字幕破圖。這裡沒有「要看得到底下」的需求，透明度只帶來雜訊。 */
+  background: #121212;
   border-top: 1px solid rgba(255, 255, 255, 0.15);
   overflow: hidden;
   font-family: "Roboto", "Noto Sans TC", sans-serif;
@@ -918,8 +921,15 @@
   box-shadow: none;
 }
 
-#el-sidebar.el-mobile { border-top: none; }
-#el-ask.el-mobile { border-top: 1px solid rgba(255, 255, 255, 0.12); }
+#el-sidebar.el-mobile {
+  border-top: none;
+  background: #181818;   /* 理由同 dock：貼滿寬度的區塊不該讓底下的頁面透出來 */
+}
+
+#el-ask.el-mobile {
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  background: #181818;
+}
 
 /* 分隔線：拖著調字幕與提問的比例。touch-action: none 不能省 —— 少了它手指一動就
    被判成捲頁面，pointermove 一個都收不到。 */
