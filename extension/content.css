@@ -921,14 +921,41 @@
   box-shadow: none;
 }
 
+/* 三格擠在一起時，一條 1px 的分隔線分不出哪裡是哪一格。每格給一條左緣色帶加上
+   同色的標題列底色 —— 顏色只回答「這是哪一格」，不表示任何狀態，所以不會跟按鈕
+   亮起來的藍（.el-btn-on）搶意思。 */
 #el-sidebar.el-mobile {
   border-top: none;
+  border-left: 4px solid #3ea6ff;
   background: #181818;   /* 理由同 dock：貼滿寬度的區塊不該讓底下的頁面透出來 */
 }
 
 #el-ask.el-mobile {
-  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  border-top: none;
+  border-left: 4px solid #c39bff;
   background: #181818;
+}
+
+#el-panel.el-mobile {
+  border-left: 4px solid #66d19e;
+}
+
+#el-sidebar.el-mobile .el-sidebar-header {
+  background: rgba(62, 166, 255, 0.14);
+}
+
+#el-ask.el-mobile .el-ask-header {
+  background: rgba(195, 155, 255, 0.16);
+}
+
+#el-ask.el-mobile .el-ask-title {
+  color: #c39bff;
+}
+
+#el-panel.el-mobile .el-panel-header {
+  background: rgba(102, 209, 158, 0.14);
+  margin: -8px -12px 0;   /* 底色要鋪滿整條，不能停在面板的左右內距 */
+  padding: 6px 12px;
 }
 
 /* 分隔線：拖著調字幕與提問的比例。touch-action: none 不能省 —— 少了它手指一動就
@@ -1349,6 +1376,13 @@
 
 #el-ask.el-mobile .el-ask-input {
   font-size: 16px;   /* 小於 16px 時 iOS Safari 會自動放大整頁 */
+  /* 固定一行。dock 裡每一列都在跟答案搶高度，而輸入框長高換不到任何可讀的東西 */
+  min-height: 0;
+  max-height: 40px;
+}
+
+#el-ask.el-mobile .el-ask-form {
+  padding: 6px 10px;
 }
 
 /* ---------- 提問歷史 ---------- */
