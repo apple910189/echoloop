@@ -863,6 +863,42 @@ iPhone 第一次裝要在 設定 → 一般 → VPN 與裝置管理 信任開發
 `tools/test_mobile_dock.js` 守的就是「dock 底端不得越過影片下緣」—— 這件事壞掉不會報錯，
 只會靜靜地變回改版前的樣子，算式裡任何一個號誤植都做得到。
 
+**`flex-grow` 一定要在「看得見的那幾格」之間加總為 1。**（v0.36.0 修掉的坑）一個 flex item
+分到的是「剩餘空間 × 自己的 grow ÷ **全部 grow 的總和**」。只開字幕時還照 `mobileSplit`
+寫 0.5 / 0.5，總和就是 0.5，字幕只長到剩餘空間的一半，另一半沒有任何 item 認領，就成了
+dock 底部一片實心的空白 —— 蓋住影片下方的頁面、點不到、而且 console 一片乾淨。
+`test_mobile_dock.js` 現在守著這一條。
+
+**dock 與兩個視窗的底色是不透明的。** 半透明在桌面那種浮動小視窗上很好看，但 dock 是貼滿
+寬度的一大塊，底下透出來的是 YouTube 的推薦影片與留言，那些字剛好落在分隔線與面板的空白
+處，看起來像字幕破圖。
+
+**分隔線的觸控區是 32px，不是它看起來的那條細線。** 一開始做成 18px，實機上的回報是「拉不
+回來，不知是點不到還是沒反應」—— 這兩件事在使用者那邊是同一件事。上下限也從 0.2/0.8 收成
+0.25/0.75（拖到剩兩成時要拖回來得先按到那條被擠到邊上的線，實際上是單向操作），並加上雙擊
+回到對半。
+
+**三格用左緣色帶分開**：字幕藍 `#3ea6ff`、提問紫 `#c39bff`、面板綠 `#66d19e`，加上同色的
+標題列底色。顏色只回答「這是哪一格」，不表示狀態 —— 不跟按鈕亮起來的 `.el-btn-on` 搶意思。
+
+### 手機版還不能用的：翻譯與 AI 提問
+
+iOS app 裡這兩個功能會回「此環境不支援翻譯（notransport）」。**這不是 bug，是架構上還沒接。**
+
+所有 LLM 呼叫都走 `callBridge()` → `window.postMessage` → `extension/bridge.js`（擴充功能的
+ISOLATED world）→ service worker，API key 只存在 service worker 那一側。這是刻意的：key 若
+存在 MAIN world，YouTube 頁面自己的 JS 讀得到（見 `bridge.js` 開頭的註解）。
+
+iOS app 是 WKWebView 殼，沒有擴充功能、沒有 `bridge.js`，所以 `callBridge` 一律逾時回
+`notransport`。字幕、變速、A-B 循環、選段這些不碰 LLM 的功能都正常。
+
+要補的話有兩條路，還沒決定：
+
+| 路線 | 做法 | 代價 |
+| --- | --- | --- |
+| **原生橋接** | Swift 用 `WKScriptMessageHandler` 接同一套 `echoloop-gloss-req` 協定，API key 放 Keychain，app 內加一個輸入 key 的畫面 | 要寫 Swift（含快取層），但 key 不落在網頁 storage，符合現有的安全前提 |
+| **頁面直接打 API** | content.js 在沒有 bridge 時直接 fetch Anthropic（`anthropic-dangerous-direct-browser-access`），key 存 localStorage | 改動小，但 key 存在 m.youtube.com 的 origin 裡，YouTube 自己的 JS 讀得到 —— 正是 `bridge.js` 當初刻意避開的事 |
+
 ## userscript 路線（已放棄，紀錄保留，2026-07-30）
 
 ### 路線決策
