@@ -454,24 +454,6 @@
 }
 
 
-/* 成本提醒：黃色而不是紅色 —— 這是「有更划算的做法」，不是錯誤 */
-.el-trans-hint {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 10px;
-  background: rgba(255, 200, 80, 0.1);
-  border-bottom: 1px solid rgba(255, 200, 80, 0.25);
-  font-size: 11px;
-  line-height: 1.6;
-  color: #f0d9a8;
-}
-
-.el-trans-hint .el-hint-text {
-  flex: 1 1 100%;
-}
-
 /* 選段指示列：藍色（進行中的操作，不是警告） */
 .el-pick-hint {
   display: flex;
@@ -622,25 +604,6 @@
   flex-shrink: 0;
   padding: 0 6px;
   font-size: 12px;
-}
-
-.el-cue-tr {
-  flex-shrink: 0;
-  padding: 0 6px;
-  font-size: 12px;
-}
-
-/* 已經翻過但收著：淡淡點亮，捲動時一眼看得出哪幾句點下去有東西 */
-.el-cue-tr-ready {
-  border-color: #3a6a92;
-  color: #8fc4ea;
-}
-
-/* 正在顯示譯文：實心點亮 */
-.el-cue-tr-on {
-  background: #2a4d6e;
-  border-color: #3ea6ff;
-  color: #cfe8ff;
 }
 
 .el-cue-time {
@@ -1214,8 +1177,7 @@
   font-size: 15px;
 }
 
-#el-sidebar.el-mobile .el-cue-ask,
-#el-sidebar.el-mobile .el-cue-tr {
+#el-sidebar.el-mobile .el-cue-ask {
   min-height: 32px;
   min-width: 40px;
 }
