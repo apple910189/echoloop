@@ -25,7 +25,7 @@ function slice(fromAnchor, toAnchor) {
   return src.slice(a, b);
 }
 
-const saveAskTurnSrc = slice('  // 把這一輪的問與答推上雲端', '  function toggleAsk(open)');
+const saveAskTurnSrc = slice('  // 把這一輪的問與答推上雲端', '  // 字幕列上的「問」');
 // 價目表與換算也從原始碼切，不要在測試裡另抄一份 —— 抄的那份改不到，
 // 而「金額算錯」正是這支測試要抓的東西。
 const pricesSrc = slice('  const PRICES = {', '  // ---------- 用量計數 ----------');

@@ -2,21 +2,30 @@
 
 /* ---------- 控制面板 ---------- */
 
+/* 桌面版是一條橫向長條：標題（＝拖曳把手）在最左，控制列在中間排成一排並視寬度
+   換行，停用／收合推到最右。以前是直的一疊，愈加功能愈高，最後在 1080p 上佔掉右
+   下角將近半個畫面 —— 而每一列都只有兩三顆小按鈕，寬度整片空著。橫著排之後同樣
+   的內容只有兩三列高，蓋住的是影片下方那條本來就沒東西的帶狀區。
+   手機版仍是直的（#el-panel.el-mobile 覆蓋回 column）：那裡寬度才是稀缺的。 */
 #el-panel {
   position: fixed;
-  right: 12px;
+  /* 靠左：橫條會往右長，而右側整條是工作區（#el-stack）的地盤。以前面板是窄長
+     一疊、貼在右下角剛好避開字幕欄；橫過來之後同一個位置會直接壓在提問那半的
+     送出鈕上。位置本來就記得住，這只是「還沒拖過」時的落點。 */
+  left: 12px;
   bottom: 12px;
   z-index: 3000;
   background: rgba(20, 20, 20, 0.92);
   color: #eee;
   border: 1px solid rgba(255, 255, 255, 0.15);
   border-radius: 8px;
-  padding: 8px 10px;
+  padding: 6px 10px;
   font-family: "Roboto", "Noto Sans TC", sans-serif;
   font-size: 13px;
   display: flex;
-  flex-direction: column;
-  gap: 6px;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.4);
   user-select: none;
   /* 沒有 inline width/height 時仍是內容撐開的自動大小；拉過角之後才變成固定尺寸，
@@ -33,18 +42,34 @@
    最右緣與最下緣那三個拉大小的把手（見 content.js 的 makeResizable）。 */
 .el-panel-body {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  /* 直向 4px、橫向 14px：橫向的空隙要明顯大於群組內按鈕的 5px，否則「速度」那三顆
+     跟「跳轉」那三顆看起來是同一組。群組標籤（速度／跳轉／循環…）只講得出名字，
+     講不出邊界。 */
+  gap: 4px 14px;
   flex: 1 1 auto;
+  min-width: 0;
   min-height: 0;      /* flex item 預設不會小於內容，少了這行捲軸永遠不出現 */
   overflow: auto;
   scrollbar-width: thin;
+}
+
+/* 手機版維持原本的直向一疊 */
+#el-panel.el-mobile,
+#el-panel.el-mobile .el-panel-body {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: 6px;
 }
 
 /* 拉小時要出現捲軸，而不是把每一列壓扁到看不出是什麼。
    flex 欄的預設 flex-shrink: 1 會先壓子元素，捲軸永遠不會出現。
    （不能寫成 #el-panel > *：那會連 .el-panel-body 一起釘死，它得能伸縮才捲得動） */
 #el-panel > .el-panel-header,
+#el-panel > .el-panel-btns,
 .el-panel-body > * {
   flex: none;
 }
@@ -91,6 +116,7 @@
 /* 標題列的按鈕壓在把手之上：兩者在角落會重疊幾個 px，重疊處要按得到按鈕
    （z-index 只對定位過的元素有效，所以順便給 position: relative）。 */
 .el-panel-header button,
+.el-panel-btns button,
 .el-sidebar-header button,
 .el-ask-header button {
   position: relative;
@@ -100,7 +126,7 @@
 /* 手機版不拉大小（bottom sheet 是固定的），字幕欄貼齊右側時也不用 ——
    那時候寬度走左緣的把手，高度是滿版的 */
 .el-mobile .el-rz,
-.el-sidebar:not(.el-floating) .el-rz {
+#el-stack:not(.el-floating) .el-rz {
   display: none;
 }
 
@@ -108,7 +134,15 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-shrink: 0;
   cursor: move; /* 拖曳把手 */
+}
+
+/* 橫條上標題是唯一的拖曳把手，讓它有一塊像樣的可抓區域（直排時整條就是把手） */
+#el-panel:not(.el-mobile) .el-panel-header {
+  align-self: stretch;
+  padding-right: 10px;
+  border-right: 1px solid rgba(255, 255, 255, 0.12);
 }
 
 .el-panel-title {
@@ -129,6 +163,15 @@
 .el-panel-btns {
   display: flex;
   gap: 4px;
+  flex-shrink: 0;
+}
+
+/* 橫條最右端的停用／收合：跟中間的控制列隔開，免得被當成同一群 */
+#el-panel:not(.el-mobile) > .el-panel-btns {
+  align-self: stretch;
+  align-items: center;
+  padding-left: 10px;
+  border-left: 1px solid rgba(255, 255, 255, 0.12);
 }
 
 /* 標題列的圖示鈕（收合＝眼睛加斜線）：尺寸跟著文字走，顏色用 currentColor */
@@ -209,10 +252,6 @@
   color: #111;
 }
 
-.el-wide {
-  flex: 1;
-}
-
 .el-speed-val {
   min-width: 46px;
   text-align: center;
@@ -276,15 +315,21 @@
   opacity: 1;
 }
 
-/* ---------- 字幕側欄 ---------- */
+/* ---------- 工作區：字幕（上）＋ AI 提問（下） ---------- */
 
-.el-sidebar {
+/* 桌面版的那個「視窗」是 #el-stack，不是裡面兩塊。位置、寬高、貼齊右側／浮動，
+   全是容器的事；#el-sidebar 與 #el-ask 只是它的兩個 flex 子元素，中間夾一條
+   #el-split 拖著調比例（grow 由 content.js 依 splitRatio 寫成 inline style）。
+   手機版沒有這一層：那兩塊直接掛在 #el-dock 上，規則相同（見檔案後段）。 */
+#el-stack {
   position: fixed;
   right: 0;
   top: 56px; /* YouTube masthead 高度 */
-  width: 320px;
+  width: 360px;
   height: calc(100vh - 56px);
-  z-index: 2999;
+  /* 在面板(3000)之上：工作區是使用者主動叫出來的，浮起來拖到面板上時該蓋著面板，
+     而不是被面板切一角（提問視窗以前就是 3010，合併後沿用）。 */
+  z-index: 3010;
   background: rgba(18, 18, 18, 0.97);
   color: #eee;
   border-left: 1px solid rgba(255, 255, 255, 0.15);
@@ -292,40 +337,56 @@
   display: flex;
   flex-direction: column;
   box-sizing: border-box;   /* 拉大小是用 getBoundingClientRect 量的，含邊框 */
+  overflow: hidden;
 }
 
 /* 被拖離右側後：變成可自由擺放、可拉大小的浮動視窗（left/top/width/height 走 inline） */
-.el-sidebar.el-floating {
+#el-stack.el-floating {
   right: auto;
   border: 1px solid rgba(255, 255, 255, 0.15);
   border-radius: 8px;
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
-  min-width: 240px;
-  min-height: 160px;
+  min-width: 260px;
+  min-height: 260px;
   max-width: 100vw;
   max-height: calc(100vh - 8px);
-  overflow: hidden;   /* 圓角要切得到內容 */
 }
 
+#el-stack > #el-sidebar { order: 1; }
+#el-stack > #el-split { order: 2; }
+#el-stack > #el-ask { order: 3; }
+
 /* 貼齊右側時的寬度把手：左緣一條窄帶，hover 才亮起來 */
-.el-sidebar-grip {
+.el-stack-grip {
   position: absolute;
   left: 0;
   top: 0;
   bottom: 0;
   width: 6px;
   cursor: ew-resize;
-  z-index: 1;
+  z-index: 2;
 }
 
-.el-sidebar-grip:hover {
+.el-stack-grip:hover {
   background: rgba(62, 166, 255, 0.5);
 }
 
-/* 浮動時右下角那顆 resize 角管寬高，左緣把手就多餘了 */
-.el-sidebar.el-floating .el-sidebar-grip,
-#el-sidebar.el-mobile .el-sidebar-grip {
+/* 浮動時四個角管寬高，左緣把手就多餘了 */
+#el-stack.el-floating .el-stack-grip {
   display: none;
+}
+
+/* 字幕那半：容器裡的一格。位置與大小都不歸它管。 */
+.el-sidebar {
+  position: relative;
+  min-height: 0;    /* flex item 預設不會小於內容，少了它裡面的捲軸永遠不出現 */
+  flex: 0 1 0;
+  color: #eee;
+  font-family: "Roboto", "Noto Sans TC", sans-serif;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  overflow: hidden;
 }
 
 .el-sidebar-header {
@@ -680,7 +741,7 @@
      不這樣做會在 (0,0) 閃一格 */
   left: -9999px;
   top: -9999px;
-  z-index: 3002;              /* 在 toast(3001) 之上 */
+  z-index: 3020;              /* 在 toast(3001) 與工作區(3010) 之上 */
   max-width: 220px;
   background: rgba(20, 20, 20, 0.96);
   color: #fff;
@@ -766,7 +827,7 @@
 .el-modal-mask {
   position: fixed;
   inset: 0;
-  z-index: 3100; /* 高於側欄(2999)與提示(3001) */
+  z-index: 3100; /* 高於工作區(3010)與提示(3001) */
   background: rgba(0, 0, 0, 0.6);
   display: flex;
   align-items: center;
@@ -858,7 +919,7 @@
  *
  * 現在三個都是 #el-dock 這個 flex 欄的子元素。dock 的高度由 content.js 依「影片下緣
  * 到螢幕底」算出來寫成 inline style，所以影片一定露得出來；字幕與提問用 flex-grow 分
- * 剩下的高度，中間 #el-dock-split 拖著調比例。順序用 order 定死，不看 append 先後。
+ * 剩下的高度，中間 #el-split 拖著調比例。順序用 order 定死，不看 append 先後。
  */
 #el-dock {
   position: fixed;
@@ -892,13 +953,13 @@
 }
 
 #el-sidebar.el-mobile { order: 1; }
-#el-dock-split { order: 2; }
+#el-split { order: 2; }
 #el-ask.el-mobile { order: 3; }
 #el-panel.el-mobile { order: 4; }
 #el-fab { order: 5; }
 
 /* 字幕與提問：basis 0 + grow，兩個一起把 dock 剩下的高度分完（grow 由 content.js
-   依 mobileSplit 寫成 inline style）。min-height: 0 不能省 —— flex item 預設不會
+   依 splitRatio 寫成 inline style）。min-height: 0 不能省 —— flex item 預設不會
    小於內容，少了它裡面的捲軸永遠不出現。 */
 #el-sidebar.el-mobile,
 #el-ask.el-mobile {
@@ -958,14 +1019,14 @@
   padding: 6px 12px;
 }
 
-/* 分隔線：拖著調字幕與提問的比例。touch-action: none 不能省 —— 少了它手指一動就
-   被判成捲頁面，pointermove 一個都收不到。 */
-/* 本來只有 18px 高。用手指拖 18px 的東西，多數時候是按不到而不是沒反應 —— 而
-   「按不到」跟「壞掉」在使用者那邊是同一件事。改成 32px 的觸控區，中間畫一條看得
-   出來可以抓的把手。touch-action: none 不能省：少了它手指一動就被判成捲頁面。 */
-#el-dock-split {
+/* 分隔線：拖著調字幕與提問的比例。桌面版只要 12px（滑鼠指得準，而且這 12px 是從
+   字幕那半扣來的）；手機版必須是 32px 的觸控區 —— 用手指拖 18px 的東西，多數時候
+   是按不到而不是沒反應，而「按不到」跟「壞掉」在使用者那邊是同一件事。
+   兩邊都要 touch-action: none：少了它手指一動就被判成捲頁面，pointermove 一個都
+   收不到。 */
+#el-split {
   flex: 0 0 auto;
-  height: 32px;
+  height: 12px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -976,10 +1037,23 @@
   touch-action: none;
 }
 
-.el-dock-split-bar {
+#el-dock > #el-split {
+  height: 32px;
+}
+
+.el-split-bar {
   width: 56px;
-  height: 5px;
+  height: 3px;
   border-radius: 3px;
+  background: rgba(255, 255, 255, 0.4);
+}
+
+#el-split:hover .el-split-bar {
+  background: rgba(62, 166, 255, 0.9);
+}
+
+#el-dock > #el-split .el-split-bar {
+  height: 5px;
   background: rgba(255, 255, 255, 0.55);
 }
 
@@ -1012,7 +1086,7 @@
   gap: 6px;
 }
 
-/* 標題列擠了五顆鈕（字幕／提問／⋯／停用／收合），窄機身上讓標題先讓步 */
+/* 標題列擠了四顆鈕（字幕／AI、⋯、停用、收合），窄機身上讓標題先讓步 */
 #el-panel.el-mobile .el-panel-title {
   min-width: 0;
   overflow: hidden;
@@ -1037,7 +1111,7 @@
   padding: 6px 10px;
 }
 
-/* 標題列那排（字幕／提問／⋯／停用／收合）不吃 44px：五顆排在一列會超出窄機身，
+/* 標題列那排（字幕／AI、⋯、停用、收合）不吃 44px：四顆排在一列會擠爆窄機身，
    而它們都是點一下就好的開關，不是精聽時要連按的鍵。 */
 #el-panel.el-mobile .el-close-btn {
   flex: 0 0 auto;
@@ -1152,42 +1226,30 @@
 }
 
 
-/* ---------- AI 提問視窗 ---------- */
+/* ---------- AI 提問：工作區的下半 ---------- */
 
-/* 獨立的浮動小視窗，不是塞進面板裡的一列：問答會愈長愈高，塞進面板會把
-   速度、循環那幾列擠到看不見，而那些是精聽時一直要按的。z-index 壓在
-   modal(3100) 之下、面板(3000) 之上 —— 它是使用者主動叫出來的工作區。 */
+/* 這裡不再是獨立浮動視窗（見 #el-stack）。位置與大小歸容器管，這一節只留內容。 */
 .el-ask {
-  position: fixed;
-  left: 12px;
-  bottom: 12px;
-  z-index: 3010;
-  width: 360px;
-  height: 420px;
-  min-width: 260px;
-  min-height: 220px;
-  max-width: 100vw;
-  max-height: calc(100vh - 16px);
+  position: relative;
+  min-height: 0;
+  flex: 0 1 0;
   box-sizing: border-box;
-  background: rgba(18, 18, 18, 0.97);
   color: #eee;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: 8px;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.55);
   font-family: "Roboto", "Noto Sans TC", sans-serif;
   font-size: 13px;
   display: flex;
   flex-direction: column;
-  overflow: hidden;   /* 圓角要切得到內容 */
+  overflow: hidden;
 }
 
+/* 拖曳把手是上半那條字幕標題列，這一條不是（從容器中間拖沒有直覺，
+   而且這裡擠著模型選單與歷史鈕，很容易誤拖） */
 .el-ask-header {
   display: flex;
   align-items: center;
   gap: 6px;
   padding: 7px 10px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.12);
-  cursor: move;
   user-select: none;
   flex-shrink: 0;
 }
@@ -1340,6 +1402,8 @@
   flex-shrink: 0;
 }
 
+/* 一行高就好。工作區的高度是跟字幕分的，輸入框長高換不到任何可讀的東西 ——
+   兩行的時候，多出來的那一行九成的時間是空的。真的要打長問題時它自己會捲。 */
 .el-ask-input {
   flex: 1;
   min-width: 0;
@@ -1352,6 +1416,8 @@
   font-family: inherit;
   font-size: 13px;
   line-height: 1.5;
+  min-height: 0;
+  max-height: 32px;
 }
 
 .el-ask-input:focus {

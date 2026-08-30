@@ -1,12 +1,15 @@
 // 驗證「按工具列圖示 = 整個 EchoLoop 從畫面上消失」。
 //
-// 這件事壞掉不會報錯：字幕視窗與 AI 提問視窗都是掛在 body 上的獨立浮動節點，
-// 只要有人在別處直接寫 `sidebar.style.display = state.sidebarOpen ? ...`，
+// 這件事壞掉不會報錯：字幕與 AI 提問的工作區是掛在 body 上的獨立浮動節點，
+// 只要有人在別處直接寫 `stack.style.display = state.workOpen ? ...`，
 // 隱藏之後那個視窗就會留在畫面上，而 console 一片乾淨 —— 使用者的說法會是
 // 「我明明關掉了，字幕還在」，看不出跟哪一行有關。
 //
-// 另一半同樣重要：隱藏不能把 sidebarOpen / askOpen 洗掉，否則再按一次圖示
-// 只會回來一個空面板，原本開著的視窗要重開一次。
+// 三個 id 都要收：桌面版收的是外層容器 #el-stack，手機版沒有那一層（#el-sidebar
+// 與 #el-ask 直接掛在 dock 上）。少收任何一個，就有一個平台是壞的。
+//
+// 另一半同樣重要：隱藏不能把 workOpen 洗掉，否則再按一次圖示只會回來一個空面板，
+// 原本開著的工作區要重開一次。
 //
 //     node tools/test_panel_visibility.js
 //
@@ -35,24 +38,31 @@ function check(name, cond, extra) {
   console.log(`  ✗ ${name}`, extra !== undefined ? JSON.stringify(extra) : '');
 }
 
-// 只夠這幾個函式跑起來的假 DOM：它們碰到的只有 style.display
+// 只夠這幾個函式跑起來的假 DOM：它們碰到的只有 style.display 與 classList
 const HARNESS = `
   const IS_MOBILE_YT = false;
   const nodes = {};
-  for (const id of ['el-panel', 'el-sidebar', 'el-ask']) {
-    nodes[id] = { id, style: { display: '' } };
+  for (const id of ['el-panel', 'el-stack', 'el-sidebar', 'el-ask']) {
+    nodes[id] = {
+      id,
+      style: { display: '' },
+      classList: { contains: () => false, toggle: () => {} },
+    };
   }
   const document = { getElementById: (id) => nodes[id] || null };
   const calls = { hideGloss: 0, loadCues: 0, saveSettings: 0, toasts: [] };
   const state = {
     panelHidden: false, panelCollapsed: false,
-    sidebarOpen: false, askOpen: false, cues: [], pick: null,
+    workOpen: false, cues: [], pick: null,
   };
   function saveSettings() { calls.saveSettings++; }
   function toast(msg) { calls.toasts.push(msg); }
   function hideGloss() { calls.hideGloss++; }
   function loadCues() { calls.loadCues++; }
   function applyPanelPos() {}
+  function applyPanelWidthLimit() {}
+  function applyStackBox() {}
+  function applySplit() {}
   function updateMini() {}
   function updateFab() {}
   function layoutMobileDock() {}
@@ -66,67 +76,66 @@ const api = new Function(`
   ${HARNESS}
   ${slice('function panelShown(open)', '  // 收合後的 EL 圓鈕')}
   ${slice('function togglePanel(show)', '  // 不管是「整體隱藏」')}
-  ${slice('function toggleSidebar(open)', '  // 當前播放位置對應的字幕句高亮')}
-  ${slice('function toggleAsk(open)', '  // 字幕列上的「問」')}
-  return { state, nodes, calls, togglePanel, toggleSidebar, toggleAsk, applyPanelVisibility };
+  ${slice('function toggleWorkspace(open)', '  // 當前播放位置對應的字幕句高亮')}
+  return { state, nodes, calls, togglePanel, toggleWorkspace, applyPanelVisibility };
 `)();
 
-const { state, nodes, calls, togglePanel, toggleSidebar, toggleAsk } = api;
+const { state, nodes, calls, togglePanel, toggleWorkspace } = api;
 
 const shown = (id) => nodes[id].style.display !== 'none';
 const snapshot = () => ({
-  panel: shown('el-panel'), sidebar: shown('el-sidebar'), ask: shown('el-ask'),
+  panel: shown('el-panel'), stack: shown('el-stack'),
+  sidebar: shown('el-sidebar'), ask: shown('el-ask'),
 });
 
-console.log('起手式：三個視窗都打開');
-toggleSidebar(true);
-toggleAsk(true);
-check('三個都看得到', shown('el-panel') && shown('el-sidebar') && shown('el-ask'), snapshot());
+console.log('起手式：面板與工作區都打開');
+toggleWorkspace(true);
+check('全部看得到', shown('el-panel') && shown('el-stack')
+  && shown('el-sidebar') && shown('el-ask'), snapshot());
 
 console.log('按工具列圖示：全部消失');
 togglePanel();
 check('主面板消失', !shown('el-panel'));
-check('字幕視窗消失', !shown('el-sidebar'), snapshot());
-check('AI 提問視窗消失', !shown('el-ask'), snapshot());
+check('工作區容器消失', !shown('el-stack'), snapshot());
+// 手機版沒有 #el-stack，那時候收的就是這兩個 —— 少收就會留在 dock 上
+check('字幕那半也收掉', !shown('el-sidebar'), snapshot());
+check('提問那半也收掉', !shown('el-ask'), snapshot());
 check('詞義小卡也收掉', calls.hideGloss > 0);
-check('沒有洗掉 sidebarOpen / askOpen', state.sidebarOpen && state.askOpen,
-  { sidebarOpen: state.sidebarOpen, askOpen: state.askOpen });
+check('沒有洗掉 workOpen', state.workOpen, { workOpen: state.workOpen });
 
 console.log('再按一次：回到原本開著的那幾個');
 togglePanel();
-check('三個都回來', shown('el-panel') && shown('el-sidebar') && shown('el-ask'), snapshot());
+check('全部回來', shown('el-panel') && shown('el-stack')
+  && shown('el-sidebar') && shown('el-ask'), snapshot());
 
-console.log('原本沒開的視窗不該被「顯示」變出來');
-toggleAsk(false);
+console.log('原本沒開的工作區不該被「顯示」變出來');
+toggleWorkspace(false);
 togglePanel();   // 隱藏
 togglePanel();   // 顯示
-check('AI 提問維持關閉', !shown('el-ask'), snapshot());
-check('字幕視窗維持開啟', shown('el-sidebar'), snapshot());
+check('工作區維持關閉', !shown('el-stack'), snapshot());
+check('主面板回來了', shown('el-panel'), snapshot());
 
-console.log('隱藏中按快捷鍵開字幕：要看得到，不能只改到 state');
-toggleSidebar(false);
+console.log('隱藏中按快捷鍵開工作區：要看得到，不能只改到 state');
+toggleWorkspace(false);
 togglePanel();                 // 隱藏
 check('現在是隱藏狀態', state.panelHidden);
-toggleSidebar();               // 使用者按 u
-check('字幕視窗真的出現', shown('el-sidebar'), snapshot());
+toggleWorkspace();             // 使用者按 u
+check('工作區真的出現', shown('el-stack'), snapshot());
 check('整體隱藏一併解除', !state.panelHidden);
 check('主面板也回來了', shown('el-panel'), snapshot());
 
 console.log('隱藏中連按兩次快捷鍵：開了要關得掉（不能從 display 反推狀態）');
-toggleSidebar(false);
+toggleWorkspace(false);
 togglePanel();                 // 隱藏
-toggleSidebar();               // 開
-toggleSidebar();               // 關
-check('字幕視窗關掉', !shown('el-sidebar') && state.sidebarOpen === false, snapshot());
+toggleWorkspace();             // 開
+toggleWorkspace();             // 關
+check('工作區關掉', !shown('el-stack') && state.workOpen === false, snapshot());
 
-console.log('AI 提問視窗同一套');
-state.panelHidden = false;
-toggleAsk(false);
-togglePanel();                 // 隱藏
-toggleAsk();                   // 開
-check('AI 提問真的出現', shown('el-ask') && !state.panelHidden, snapshot());
-toggleAsk();                   // 關
-check('再按一次關得掉', !shown('el-ask') && state.askOpen === false, snapshot());
+console.log('字幕與提問是同一個開關：不會有一半開一半關');
+toggleWorkspace(true);
+check('兩半一起開', shown('el-sidebar') && shown('el-ask'), snapshot());
+toggleWorkspace(false);
+check('兩半一起關', !shown('el-sidebar') && !shown('el-ask'), snapshot());
 
 console.log(failed ? `\n${failed} 項失敗` : '\n全部通過');
 process.exit(failed ? 1 : 0);

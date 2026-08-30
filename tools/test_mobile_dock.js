@@ -56,7 +56,7 @@ const HARNESS = `
   }
 
   const nodes = {};
-  for (const id of ['el-dock', 'el-sidebar', 'el-ask', 'el-panel', 'el-fab', 'el-dock-split']) {
+  for (const id of ['el-dock', 'el-sidebar', 'el-ask', 'el-panel', 'el-fab', 'el-split']) {
     nodes[id] = fakeNode(id);
   }
   nodes['movie_player'] = fakeNode('movie_player',
@@ -68,13 +68,13 @@ const HARNESS = `
   // 只在 mobileVideoBottom 裡用到；測試不需要它真的觀察什麼
   class ResizeObserver { constructor(fn) { this.fn = fn; } observe() {} disconnect() {} }
 
-  const state = { mobileSplit: 0.5, mobileMore: false };
+  const state = { splitRatio: 0.5, mobileMore: false };
 `;
 
 const api = new Function(`
   ${HARNESS}
-  ${slice('function onSplitDown(e)', '  function applyDockSplit()')}
-  ${slice('function applyDockSplit()', '  // 影片下緣。捲動之後')}
+  ${slice('function onSplitDown(e)', '  function applySplit()')}
+  ${slice('function applySplit()', '  // 影片下緣。捲動之後')}
   ${slice('let lastVideoBottom = 0;', '  // 換影片時播放器節點')}
   ${slice('function layoutMobileDock()', '  function updateMoreSection()')}
   return { state, nodes, calls, layoutMobileDock, onSplitDown };
@@ -98,7 +98,7 @@ check('dock 高度 ≤ 影片下緣到螢幕底', dockH() <= VIEW_H - VIDEO_BOTT
   { dockH: dockH(), 可用: VIEW_H - VIDEO_BOTTOM });
 check('影片整塊都在 dock 之上', VIEW_H - dockH() >= VIDEO_BOTTOM,
   { dock頂端: VIEW_H - dockH(), 影片下緣: VIDEO_BOTTOM });
-check('分隔線出現', nodes['el-dock-split'].style.display !== 'none');
+check('分隔線出現', nodes['el-split'].style.display !== 'none');
 check('字幕與提問把剩下的高度分完',
   Math.abs(Number(nodes['el-sidebar'].style.flexGrow) +
            Number(nodes['el-ask'].style.flexGrow) - 1) < 1e-9,
@@ -107,7 +107,7 @@ check('字幕與提問把剩下的高度分完',
 console.log('只開字幕：分隔線收掉（沒有比例可調），dock 仍不越線');
 show('el-sidebar', 'el-panel');
 layoutMobileDock();
-check('分隔線消失', nodes['el-dock-split'].style.display === 'none');
+check('分隔線消失', nodes['el-split'].style.display === 'none');
 check('dock 高度沒變', dockH() <= VIEW_H - VIDEO_BOTTOM, dockH());
 // flex-grow 分的是「剩餘空間 × 自己的 grow ÷ 全部 grow 的總和」。只剩一格還給它
 // 0.5，總和就是 0.5，它只長到剩餘空間的一半，另一半變成 dock 底部一片實心空白 ——
@@ -154,18 +154,18 @@ console.log('拖分隔線：往下拖 = 字幕變高');
 nodes['movie_player'].rect = { top: 48, height: 219, bottom: VIDEO_BOTTOM };
 nodes['el-sidebar'].rect = { top: 0, height: 200, bottom: 200 };
 nodes['el-ask'].rect = { top: 200, height: 200, bottom: 400 };
-state.mobileSplit = 0.5;
-const split = nodes['el-dock-split'];
+state.splitRatio = 0.5;
+const split = nodes['el-split'];
 const handlers = {};
 split.setPointerCapture = () => {};
 split.addEventListener = (type, fn) => { handlers[type] = fn; };
 split.removeEventListener = (type) => { delete handlers[type]; };
 onSplitDown({ currentTarget: split, clientY: 400, pointerId: 1, preventDefault() {} });
 handlers.pointermove({ clientY: 480 });   // 往下 80px
-check('字幕比例變大', state.mobileSplit > 0.5, state.mobileSplit);
-check('剛好是 (200+80)/400', Math.abs(state.mobileSplit - 0.7) < 1e-9, state.mobileSplit);
+check('字幕比例變大', state.splitRatio > 0.5, state.splitRatio);
+check('剛好是 (200+80)/400', Math.abs(state.splitRatio - 0.7) < 1e-9, state.splitRatio);
 handlers.pointermove({ clientY: 40 });    // 往上拖過頭
-check('夾在 SPLIT_MIN', Math.abs(state.mobileSplit - 0.25) < 1e-9, state.mobileSplit);
+check('夾在 SPLIT_MIN', Math.abs(state.splitRatio - 0.25) < 1e-9, state.splitRatio);
 handlers.pointerup();
 check('放手才存設定', calls.saveSettings === 1, calls.saveSettings);
 

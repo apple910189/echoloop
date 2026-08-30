@@ -220,7 +220,7 @@ function makeStack() {
     ${slice(contentSrc, '  // 推上去是「順便」做的事', '  // 不依賴 bridge 的 ready 廣播')}
     ${slice(contentSrc, '  const PRICES = {', '  // ---------- 用量計數 ----------')}
     ${slice(contentSrc, '  // meta.feature 是', '  function checkDailyCap()')}
-    ${slice(contentSrc, '  // 把這一輪的問與答推上雲端', '  function toggleAsk(open)')}
+    ${slice(contentSrc, '  // 把這一輪的問與答推上雲端', '  // 字幕列上的「問」')}
     return { saveAskTurn, recordUsage };
   `;
   const names = Object.keys(env);
