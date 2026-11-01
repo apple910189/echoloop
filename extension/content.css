@@ -442,6 +442,15 @@
   gap: 6px;
   padding: 5px 10px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  /* 多了「下載全文」之後，最窄（260px）的工作區塞不下三顆鈕。允許換行、並且
+     不准按鈕被壓縮：沒有這兩條，三顆鈕會各自在裡面斷成兩層字。先縮的永遠是
+     狀態文字（flex: 1 + min-width: 0）。 */
+  flex-wrap: wrap;
+}
+
+.el-sidebar-tools .el-btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 /* 進度文字撐開中間，把「清除譯文」推到最右邊、離主要動作遠一點 */
@@ -1162,6 +1171,7 @@
 }
 
 #el-sidebar.el-mobile #el-trans-all,
+#el-sidebar.el-mobile #el-dl-text,
 #el-sidebar.el-mobile #el-trans-clear {
   min-height: 32px;
   font-size: 14px;

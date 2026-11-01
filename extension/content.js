@@ -1806,6 +1806,7 @@
   // 按鈕文字就是「再點一次會發生什麼」，不必另外記狀態
   function updateTransAllBtn() {
     updateClearTransBtn();   // 兩顆都只看 transState，一起更新才不會有一顆是舊的
+    updateDownloadBtn();     // 它的 title 要報「含幾句譯文」，也跟著 transState 走
     const btn = document.getElementById('el-trans-all');
     if (!btn) return;
     if (transState.running) {
@@ -1972,6 +1973,141 @@
       updateTransAllBtn();
       updateCacheLabel();
     }
+  }
+
+  // ---------- 下載全文 ----------
+  //
+  // 「整篇文字」不是「把每句印出來」：逐句切分之後一句平均只有一兩行，一句一行
+  // 的檔案是一道好幾百行的細牆 —— 要讀、要貼進筆記、要印出來都不能用。所以下載
+  // 時再分一次段：讀的單位是段落，不是句子。
+
+  const PARA_GAP_SEC = 1.6;      // 停頓超過這麼久就換段（比 SENT_GAP_SEC 寬，句中停頓不算）
+  const PARA_MAX_CHARS = 420;    // 一段最長字元數
+  const PARA_MAX_SENTS = 6;      // 一段最多幾句
+
+  // 把句子的索引分組成段落。三個條件任一成立就收掉這一段。
+  //
+  // 後兩個條件不是保險，是自動字幕唯一的依靠：parseJson3 會把每段的 end 收斂到
+  // 下一段的 start，ASR 的停頓因此全部是 0（見「沒有停頓可用的時候」）。只看停頓
+  // 的話整部片會擠成一段 —— 而那正是「排版不對」最難看的那一種。
+  function transcriptParagraphs(cues) {
+    const paras = [];
+    let cur = [];
+    let chars = 0;
+    cues.forEach((cue, i) => {
+      cur.push(i);
+      chars += cue.text.length + 1;
+      const next = cues[i + 1];
+      const gap = next ? next.start - cue.end : Infinity;
+      if (!next || gap >= PARA_GAP_SEC || chars >= PARA_MAX_CHARS
+          || cur.length >= PARA_MAX_SENTS) {
+        paras.push(cur);
+        cur = [];
+        chars = 0;
+      }
+    });
+    return paras;
+  }
+
+  // trans 是與 cues 對齊的譯文陣列（沒翻的放 null）。刻意不在這裡查 transState ——
+  // 這一支是純函式，tools/test_transcript.js 才能直接從原始碼取出來跑。
+  //
+  // 排版上的幾個決定：
+  //   * 不硬斷行。斷了之後貼進 Word / 備忘錄就是一堆斷在半句的死行，無法重排
+  //   * 時間戳一段一個、放在段首。每句一個會把散文打成帳本
+  //   * 譯文獨立一列、跟著段落走，不跟原文混在同一行
+  function transcriptText(cues, trans, meta) {
+    const paras = transcriptParagraphs(cues);
+    const done = trans.filter(Boolean).length;
+    const head = [
+      meta.title,
+      meta.url,
+      `字幕軌：${meta.track} · 共 ${cues.length} 句 / ${paras.length} 段`
+        + (done ? ` · 譯文 ${done} 句` : '')
+        + ` · ${meta.date} 由 EchoLoop ${meta.version} 匯出`,
+    ];
+    const body = paras.map((idx) => {
+      const lines = [`[${fmtTime(cues[idx[0]].start)}] ${idx.map(i => cues[i].text).join(' ')}`];
+      // 整段都沒翻就不加譯文列；翻了一半的那幾段要把缺口標出來 —— 悄悄少印
+      // 一句，使用者會以為原文就只有這樣
+      if (idx.some(i => trans[i])) {
+        // 中文句子之間不留空白：「。 結果」那個空隙在中文排版裡是錯的，
+        // 而（未翻譯）緊貼在前一句的句號後面讀起來正好
+        lines.push(`譯文：${idx.map(i => trans[i] || '（未翻譯）').join('')}`);
+      }
+      return lines.join('\n');
+    });
+    return `${head.join('\n')}\n\n${body.join('\n\n')}\n`;
+  }
+
+  // 檔名用影片標題：下載資料夾裡一眼看得出是哪一部。要擋的是三件會讓檔案
+  // 存不進去、或存進去看不到的事：路徑分隔與保留字元、開頭的點（Unix 的
+  // 隱藏檔）、結尾的點與空白（Windows 會靜靜吃掉）。
+  function transcriptFilename(title, videoId) {
+    const safe = String(title || '')
+      .replace(/[\\/:*?"<>|]/g, ' ')
+      .replace(/[\u0000-\u001f\u007f]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 80)
+      .replace(/^\.+/, '')
+      .replace(/[.\s]+$/, '')
+      .trim();
+    return `${safe || videoId || 'transcript'}-字幕.txt`;
+  }
+
+  // 存檔這一步桌面與手機不一樣：iOS app 的 WKWebView 沒有接 WKDownloadDelegate，
+  // <a download> 在那裡不會存檔也不會報錯（點了就是沒反應）。所以手機版改成複製
+  // 到剪貼簿，按鈕文字也跟著換 —— 沉默的失敗比做不到更糟。
+  async function saveTextFile(name, text, mime = 'text/plain;charset=utf-8') {
+    if (nativeBridge) {
+      await copyText(text, '已複製全文到剪貼簿（手機版無法存檔）');
+      return 'clipboard';
+    }
+    const blob = new Blob([text], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = el('a');
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    return 'file';
+  }
+
+  async function downloadTranscript() {
+    if (!state.cues.length) { toast('EchoLoop：字幕還沒載入，沒有可下載的內容'); return; }
+    const videoId = getVideoId();
+    const title = videoTitle();
+    const track = state.tracks[state.trackIndex];
+    const trans = state.cues.map(c => transState.map.get(sentHash(c.text)) || null);
+    const text = transcriptText(state.cues, trans, {
+      title,
+      url: videoId ? `https://www.youtube.com/watch?v=${videoId}` : location.href,
+      track: track ? trackLabel(track) : '（未知字幕軌）',
+      date: new Date().toISOString().slice(0, 10),
+      version: ECHOLOOP_VERSION,
+    });
+    const how = await saveTextFile(transcriptFilename(title, videoId), text);
+    if (how !== 'file') return;   // 剪貼簿那條路由 copyText 自己報告成敗
+    const done = trans.filter(Boolean).length;
+    toast(`EchoLoop：已下載 ${state.cues.length} 句`
+      + (done ? `，含 ${done} 句譯文` : ''));
+  }
+
+  function updateDownloadBtn() {
+    const btn = document.getElementById('el-dl-text');
+    if (!btn) return;
+    btn.disabled = !state.cues.length;
+    if (btn.disabled) {
+      btn.title = '字幕載入後才能下載';
+      return;
+    }
+    const done = state.cues.length - transMissingCount();
+    const what = nativeBridge ? '複製到剪貼簿' : '存成 .txt';
+    btn.title = `把整部影片的字幕分段${what}（${state.cues.length} 句`
+      + (done ? `，含 ${done} 句譯文` : '，目前沒有譯文') + '）';
   }
 
   // ---------- 切詞與過濾（對應 tools/echoloop_text.py） ----------
@@ -2850,9 +2986,14 @@
     const transClearBtn = el('button', 'el-btn el-btn-sm el-btn-quiet', '清除譯文');
     transClearBtn.id = 'el-trans-clear';
     transClearBtn.addEventListener('click', clearVideoTranslations);
+    // 下載緊貼「全部翻譯」：兩顆都是非破壞性的主要動作，而且下載會順手帶上譯文，
+    // 放在一起才看得出先後關係（先翻完再下載＝中英對照的檔案）
+    const dlBtn = el('button', 'el-btn el-btn-sm', nativeBridge ? '複製全文' : '下載全文');
+    dlBtn.id = 'el-dl-text';
+    dlBtn.addEventListener('click', downloadTranscript);
     const transStatus = el('span', 'el-trans-status');
     transStatus.id = 'el-trans-status';
-    tools.append(transAllBtn, transStatus, transClearBtn);
+    tools.append(transAllBtn, dlBtn, transStatus, transClearBtn);
 
     // 選段模式的指示列（點第一個字 → 點第二個字），只在選段中出現
     const pickHint = el('div', 'el-pick-hint');
