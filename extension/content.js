@@ -2568,15 +2568,8 @@
       // cacheExport 回傳了、cacheImport 吃得下，漏的永遠是這裡。
       ask: res.ask || {},
     };
-    const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = el('a');
-    a.href = url;
-    a.download = `echoloop-gloss-${payload.exportedAt.slice(0, 10)}.json`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    await saveTextFile(`echoloop-gloss-${payload.exportedAt.slice(0, 10)}.json`,
+      JSON.stringify(payload), 'application/json');
     const sents = Object.values(payload.trans)
       .reduce((n, e) => n + Object.keys(e.sents || {}).length, 0);
     const answers = Object.values(payload.ask)
