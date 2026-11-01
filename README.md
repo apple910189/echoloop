@@ -828,6 +828,46 @@ LRU 佇列移除，否則佇列裡會留一個指向空白的名字，白佔 60 
 - 工作區**貼齊右側時不給角**：那時候寬度走左緣把手、高度是滿版的，
   四個角沒有意義（`guard` 擋掉，CSS 也一併隱藏）
 
+### 下載全文（2026-11-01）
+
+字幕那半的工具列多了一顆「**下載全文**」（緊貼「全部翻譯」），把整部影片的字幕存成
+`<影片標題>-字幕.txt`：
+
+```
+How I learned to listen
+https://www.youtube.com/watch?v=abc123
+字幕軌：English · 共 9 句 / 4 段 · 譯文 3 句 · 2026-11-01 由 EchoLoop 0.38.0 匯出
+
+[0:00] When I first started learning English, I thought vocabulary was the hard part. It turned out that listening was much harder.
+譯文：我剛開始學英文時，以為單字才是難的那一塊。結果聽力難得多。
+
+[0:12] You can look up a word, but you cannot look up a sound you did not hear. So I changed the way I practised.
+譯文：單字可以查，但沒聽到的那個音沒辦法查。（未翻譯）
+```
+
+「排版正確」實際上是這幾個決定：
+
+- **以段落為單位，不是句子**。逐句切分後一句一行的檔案是一道好幾百行的細牆。分段條件
+  是三選一：停頓 ≥ 1.6s、累積 ≥ 420 字、或滿 6 句（`transcriptParagraphs`）
+- **後兩個條件是自動字幕的唯一依靠**。`parseJson3` 會把每段的 `end` 收斂到下一段的
+  `start`，ASR 的停頓全部是 0 —— 只看停頓的話整部片會擠成一段。這跟「沒有停頓可用的
+  時候」是同一個坑
+- **不硬斷行**。斷了之後貼進 Word／備忘錄就是一堆斷在半句的死行，永遠重排不回來
+- **時間戳一段一個、放在段首**。每句一個會把散文打成帳本；一段一個仍然找得回去
+- **譯文跟著段落走、獨立一列**，有快取的譯文就自動帶上（不呼叫 API）。中文句子之間
+  **不留空白**（「。 結果」在中文排版裡是錯的）
+- **翻了一半的段落要把缺口標成「（未翻譯）」**。悄悄少印一句，使用者會以為原文就只有
+  這樣 —— 又一個「不報錯只默默掉資料」。整段都沒翻的就不加譯文列，免得滿頁雜訊；
+  標頭會寫出一共有幾句譯文
+- **檔名**擋掉路徑分隔與保留字元、開頭的點（Unix 隱藏檔）、結尾的點與空白（Windows 會
+  吃掉），截到 80 字；標題全是雜訊時退回影片 id
+- **iOS app 改成「複製全文」**。WKWebView 沒接 `WKDownloadDelegate`，`<a download>`
+  在那裡不存檔也不報錯，所以手機版的按鈕文字直接換掉，改複製到剪貼簿。真要存檔得在
+  Swift 那側加一個分享表單的 handler
+- 詞庫匯出原本自己抄了一份 `<a download>` 流程，現在跟這裡共用 `saveTextFile`
+
+規則由 `node tools/test_transcript.js` 守著（直接從 content.js 取那一段來跑）。
+
 ### 點字幕就複製（v0.19.0）
 
 非選段狀態下，點字幕側欄的一句話，除了原本的跳播之外還會**順手複製**：
