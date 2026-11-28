@@ -1192,6 +1192,7 @@
 
 #el-sidebar.el-mobile #el-trans-all,
 #el-sidebar.el-mobile #el-dl-plain,
+#el-sidebar.el-mobile #el-copy-plain,
 #el-sidebar.el-mobile #el-trans-clear {
   min-height: 32px;
   font-size: 14px;

@@ -239,6 +239,16 @@ console.log('純文字稿');
   check('純文字鈕包一層箭頭函式，不直接把下載函式當 listener',
     !/addEventListener\(\s*'click'\s*,\s*downloadPlainTranscript\s*\)/.test(src)
     && src.includes('() => downloadPlainTranscript()'));
+  check('複製鈕也包一層箭頭函式',
+    src.includes("copyBtn.addEventListener('click', () => copyPlainTranscript())"));
+  // 複製的內容必須跟下載的 .txt 一樣 —— 兩邊都要走 transcriptPlainText(state.cues)
+  const body = (name) => src.slice(src.indexOf(`async function ${name}(`),
+    src.indexOf('\n  }\n', src.indexOf(`async function ${name}(`)));
+  check('複製與下載用同一份內容',
+    body('copyPlainTranscript').includes('transcriptPlainText(state.cues)')
+    && body('downloadPlainTranscript').includes('transcriptPlainText(state.cues)'));
+  check('按鈕文字是「下載英文字幕 txt」與「複製英文字幕」',
+    src.includes("'下載英文字幕 txt'") && src.includes("'複製英文字幕'") && !src.includes("'下載純文字'") && !src.includes("'複製純文字'"));
   check('「下載全文」整條拿掉了（按鈕、函式、帶時間戳的排版）',
     !src.includes('el-dl-text') && !src.includes('function transcriptText(')
     && !src.includes('downloadTranscript('));

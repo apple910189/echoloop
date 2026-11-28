@@ -2255,6 +2255,15 @@
     if (how === 'file') toast(`EchoLoop：已下載純文字稿（${state.cues.length} 句）`);
   }
 
+  // 跟下載的 .txt 是同一份內容（同一個 transcriptPlainText），只是直接進剪貼簿，
+  // 要貼到別處時省掉「存檔、打開、全選、複製」四步。兩邊共用一個函式，複製的跟
+  // 下載的才不會哪天分岔
+  async function copyPlainTranscript() {
+    if (!state.cues.length) { toast('EchoLoop：字幕還沒載入，沒有可複製的內容'); return; }
+    await copyText(transcriptPlainText(state.cues),
+      `EchoLoop：已複製英文字幕（${state.cues.length} 句）`);
+  }
+
   // 回傳 { breaks, stats }，或 { error, stats } 說明為什麼沒辦法（呼叫端改用規則
   // 分段）。stats 是花費，寫進檔案開頭。onProgress(第幾批, 共幾批)
   async function semanticBreaks(units, onProgress) {
@@ -2363,7 +2372,13 @@
     if (plainBtn) {
       plainBtn.disabled = !state.cues.length;
       plainBtn.title = plainBtn.disabled ? '字幕載入後才能下載'
-        : `只有原文段落：不帶時間、標頭與譯文${nativeBridge ? '（複製到剪貼簿）' : '，存成 .txt'}`;
+        : '只有原文段落：不帶時間、標頭與譯文，存成 .txt';
+    }
+    const copyBtn = document.getElementById('el-copy-plain');
+    if (copyBtn) {
+      copyBtn.disabled = !state.cues.length;
+      copyBtn.title = copyBtn.disabled ? '字幕載入後才能複製'
+        : '跟下載的 .txt 同一份內容，直接複製到剪貼簿';
     }
   }
 
@@ -3238,11 +3253,16 @@
     transClearBtn.id = 'el-trans-clear';
     transClearBtn.addEventListener('click', clearVideoTranslations);
     // 「下載全文」（帶時間戳與譯文）在 v0.41.0 拿掉了，只留要讀的稿子
-    const plainBtn = el('button', 'el-btn el-btn-sm',
-      nativeBridge ? '複製純文字' : '下載純文字');
+    const plainBtn = el('button', 'el-btn el-btn-sm', '下載英文字幕 txt');
     plainBtn.id = 'el-dl-plain';
     // 包一層箭頭函式：listener 會收到 click event，別讓它變成某個參數
     plainBtn.addEventListener('click', () => downloadPlainTranscript());
+    // 手機版存不了檔（saveTextFile 在那裡本來就改成複製），兩顆會做一模一樣的事，
+    // 所以只留複製那顆
+    if (nativeBridge) plainBtn.style.display = 'none';
+    const copyBtn = el('button', 'el-btn el-btn-sm', '複製英文字幕');
+    copyBtn.id = 'el-copy-plain';
+    copyBtn.addEventListener('click', () => copyPlainTranscript());
     // 其他語言用選單而不是按鈕：要問的是「哪一條」，一顆按鈕回答不了。選完立刻
     // 下載並跳回提示字，同一條可以再選一次
     const langSelect = el('select', 'el-dl-lang');
@@ -3255,7 +3275,7 @@
     });
     const transStatus = el('span', 'el-trans-status');
     transStatus.id = 'el-trans-status';
-    tools.append(transAllBtn, plainBtn, langSelect, transStatus, transClearBtn);
+    tools.append(transAllBtn, plainBtn, copyBtn, langSelect, transStatus, transClearBtn);
 
     // 選段模式的指示列（點第一個字 → 點第二個字），只在選段中出現
     const pickHint = el('div', 'el-pick-hint');
