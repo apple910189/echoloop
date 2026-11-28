@@ -25,13 +25,13 @@ function slice(fromAnchor, toAnchor) {
 }
 
 const {
-  transcriptParagraphs, transcriptText, transcriptFilename,
+  transcriptParagraphs, transcriptText, transcriptPlainText, transcriptFilename,
   PARA_GAP_SEC, PARA_MAX_CHARS, PARA_MAX_SENTS,
 } = new Function(`
   ${slice('function fmtTime(', 'function el(')}
   ${slice('const PARA_GAP_SEC', 'async function saveTextFile(')}
   return {
-    transcriptParagraphs, transcriptText, transcriptFilename,
+    transcriptParagraphs, transcriptText, transcriptPlainText, transcriptFilename,
     PARA_GAP_SEC, PARA_MAX_CHARS, PARA_MAX_SENTS,
   };
 `)();
@@ -145,6 +145,33 @@ console.log('譯文');
   check('未翻譯標記只出現在半翻的段落', !text.includes('（未翻譯）'), text);
 }
 
+console.log('純文字稿');
+{
+  const cues = chain(sentences(13));
+  const text = transcriptPlainText(cues);
+  check('沒有時間戳', !/\[\d+:\d{2}\]/.test(text), text);
+  check('沒有標頭（第一行就是原文）', text.startsWith('word 1. word 2.'), text.slice(0, 40));
+  check('沒有網址與字幕軌資訊', !text.includes('http') && !text.includes('字幕軌'), text);
+  const paras = text.trimEnd().split('\n\n');
+  check('分段與帶時間版完全相同', paras.length === transcriptParagraphs(cues).length,
+    [paras.length, transcriptParagraphs(cues).length]);
+  check('每段一行（不硬斷行）', paras.every(p => !p.includes('\n')), paras);
+  check('結尾只有一個換行', text.endsWith('.\n') && !text.endsWith('\n\n'), text.slice(-6));
+  // 原文一字不差：純文字稿最常的用途是貼去別處，少一句就是錯的稿子
+  check('原文一句不漏、順序不變',
+    paras.join(' ') === cues.map(c => c.text).join(' '), paras);
+  check('沒有字幕時是空稿而不是丟錯', transcriptPlainText([]) === '\n');
+}
+
+// 接線：downloadTranscript(plain) 若被直接交給 addEventListener，第一個參數會是
+// click event（truthy），「下載全文」就悄悄變成純文字版 —— 不報錯、檔案也照樣存得出來
+{
+  const direct = /addEventListener\(\s*'click'\s*,\s*downloadTranscript\s*\)/.test(src);
+  check('按鈕不直接把 downloadTranscript 當 listener（event 會被當成 plain）', !direct);
+  check('兩顆按鈕各自明確傳入 plain',
+    src.includes('downloadTranscript(false)') && src.includes('downloadTranscript(true)'));
+}
+
 console.log('檔名');
 {
   check('路徑分隔與保留字元換成空白',
@@ -167,6 +194,10 @@ console.log('檔名');
     transcriptFilename('///', 'vid') === 'vid-字幕.txt', transcriptFilename('///', 'vid'));
   check('連影片 id 都沒有時仍是合法檔名',
     transcriptFilename('', '') === 'transcript-字幕.txt', transcriptFilename('', ''));
+  check('純文字稿的檔名與帶時間版分得開',
+    transcriptFilename('Talk', 'vid', '純文字') === 'Talk-純文字.txt'
+    && transcriptFilename('Talk', 'vid') === 'Talk-字幕.txt',
+    [transcriptFilename('Talk', 'vid', '純文字'), transcriptFilename('Talk', 'vid')]);
   check('中文標題原樣保留',
     transcriptFilename('英文精聽 第 3 課', 'vid') === '英文精聽 第 3 課-字幕.txt',
     transcriptFilename('英文精聽 第 3 課', 'vid'));

@@ -2040,10 +2040,18 @@
     return `${head.join('\n')}\n\n${body.join('\n\n')}\n`;
   }
 
+  // 純文字稿：同一套分段，但時間戳、標頭、譯文全部拿掉，只剩原文段落。要的是
+  // 「可以直接貼進別處讀」的一份稿子 —— 這三樣在那裡都是要先手動刪掉的雜訊。
+  // 分段仍然要：沒有段落的純文字是一整塊牆，比帶時間戳的版本更難讀。
+  function transcriptPlainText(cues) {
+    const body = transcriptParagraphs(cues).map(idx => idx.map(i => cues[i].text).join(' '));
+    return `${body.join('\n\n')}\n`;
+  }
+
   // 檔名用影片標題：下載資料夾裡一眼看得出是哪一部。要擋的是三件會讓檔案
   // 存不進去、或存進去看不到的事：路徑分隔與保留字元、開頭的點（Unix 的
   // 隱藏檔）、結尾的點與空白（Windows 會靜靜吃掉）。
-  function transcriptFilename(title, videoId) {
+  function transcriptFilename(title, videoId, suffix = '字幕') {
     const safe = String(title || '')
       .replace(/[\\/:*?"<>|]/g, ' ')
       .replace(/[\u0000-\u001f\u007f]/g, '')
@@ -2053,15 +2061,15 @@
       .replace(/^\.+/, '')
       .replace(/[.\s]+$/, '')
       .trim();
-    return `${safe || videoId || 'transcript'}-字幕.txt`;
+    return `${safe || videoId || 'transcript'}-${suffix}.txt`;
   }
 
   // 存檔這一步桌面與手機不一樣：iOS app 的 WKWebView 沒有接 WKDownloadDelegate，
   // <a download> 在那裡不會存檔也不會報錯（點了就是沒反應）。所以手機版改成複製
   // 到剪貼簿，按鈕文字也跟著換 —— 沉默的失敗比做不到更糟。
-  async function saveTextFile(name, text, mime = 'text/plain;charset=utf-8') {
+  async function saveTextFile(name, text, mime = 'text/plain;charset=utf-8', what = '全文') {
     if (nativeBridge) {
-      await copyText(text, '已複製全文到剪貼簿（手機版無法存檔）');
+      await copyText(text, `已複製${what}到剪貼簿（手機版無法存檔）`);
       return 'clipboard';
     }
     const blob = new Blob([text], { type: mime });
@@ -2076,10 +2084,16 @@
     return 'file';
   }
 
-  async function downloadTranscript() {
+  async function downloadTranscript(plain = false) {
     if (!state.cues.length) { toast('EchoLoop：字幕還沒載入，沒有可下載的內容'); return; }
     const videoId = getVideoId();
     const title = videoTitle();
+    if (plain) {
+      const how = await saveTextFile(transcriptFilename(title, videoId, '純文字'),
+        transcriptPlainText(state.cues), undefined, '純文字稿');
+      if (how === 'file') toast(`EchoLoop：已下載純文字稿（${state.cues.length} 句）`);
+      return;
+    }
     const track = state.tracks[state.trackIndex];
     const trans = state.cues.map(c => transState.map.get(sentHash(c.text)) || null);
     const text = transcriptText(state.cues, trans, {
@@ -2097,6 +2111,12 @@
   }
 
   function updateDownloadBtn() {
+    const plainBtn = document.getElementById('el-dl-plain');
+    if (plainBtn) {
+      plainBtn.disabled = !state.cues.length;
+      plainBtn.title = plainBtn.disabled ? '字幕載入後才能下載'
+        : `只有原文段落：不帶時間、標頭與譯文${nativeBridge ? '（複製到剪貼簿）' : '，存成 .txt'}`;
+    }
     const btn = document.getElementById('el-dl-text');
     if (!btn) return;
     btn.disabled = !state.cues.length;
@@ -2983,10 +3003,17 @@
     // 放在一起才看得出先後關係（先翻完再下載＝中英對照的檔案）
     const dlBtn = el('button', 'el-btn el-btn-sm', nativeBridge ? '複製全文' : '下載全文');
     dlBtn.id = 'el-dl-text';
-    dlBtn.addEventListener('click', downloadTranscript);
+    // 不能直接把 downloadTranscript 交給 listener：它會收到 click event 當第一個
+    // 參數，而 event 是 truthy —— 「下載全文」就會悄悄變成純文字版
+    dlBtn.addEventListener('click', () => downloadTranscript(false));
+    // 純文字稿緊跟在後：同一件事的另一種格式，分開放會讓人以為是不同功能
+    const plainBtn = el('button', 'el-btn el-btn-sm',
+      nativeBridge ? '複製純文字' : '下載純文字');
+    plainBtn.id = 'el-dl-plain';
+    plainBtn.addEventListener('click', () => downloadTranscript(true));
     const transStatus = el('span', 'el-trans-status');
     transStatus.id = 'el-trans-status';
-    tools.append(transAllBtn, dlBtn, transStatus, transClearBtn);
+    tools.append(transAllBtn, dlBtn, plainBtn, transStatus, transClearBtn);
 
     // 選段模式的指示列（點第一個字 → 點第二個字），只在選段中出現
     const pickHint = el('div', 'el-pick-hint');
