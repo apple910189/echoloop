@@ -831,7 +831,7 @@
   function isSentenceEnd(text) {
     const t = String(text || '').trim();
     if (!t) return false;
-    const core = t.replace(/["'”’)\]]+$/, '');   // 允許句尾標點後接引號或括號
+    const core = t.replace(/["'”’)\]」』）]+$/, '');   // 允許句尾標點後接引號或括號
     const last = core.slice(-1);
     if ('!?…。！？'.includes(last)) return true;
     if (last !== '.') return false;
@@ -850,7 +850,8 @@
 
   function sentenceBreaks(text) {
     const out = [];
-    const re = /[.!?…。！？]+["'”’)\]]*\s+/g;
+    // 中文句號後面直接接下一句、不留空白，所以全形句尾不要求後面有空白
+    const re = /[.!?…]+["'”’)\]]*\s+|[。！？]+[」』”’）]*\s*/g;
     let m;
     while ((m = re.exec(text))) {
       const cut = m.index + m[0].length;     // 下一句從這裡開始
@@ -884,11 +885,31 @@
     return parts;
   }
 
+  // 把幾段字幕接成一句。英文段與段之間補一個空白；中文碰到全形標點就直接
+  // 黏起來 —— 「我們，」後面再空一格，在中文排版裡是錯的。兩邊都沒有標點的
+  // 中文仍然留空白：那是字幕換行的地方，常常就是說話者停頓的地方，硬黏起來
+  // 會變成一長串讀不出斷句的字。
+  //
+  // 刻意不收「…」「—」：英文也用（"well… so"），收了英文就會黏在一起。
+  const CJK_PUNCT = '，。、！？；：「」『』（）《》〈〉～';
+
+  function joinPhrases(texts) {
+    let out = '';
+    for (const raw of texts) {
+      const t = String(raw || '').trim();
+      if (!t) continue;
+      if (!out) { out = t; continue; }
+      const glue = CJK_PUNCT.includes(out.slice(-1)) || CJK_PUNCT.includes(t.charAt(0)) ? '' : ' ';
+      out += glue + t;
+    }
+    return out.replace(/\s+/g, ' ');
+  }
+
   function joinCues(group) {
     return {
       start: group[0].start,
       end: group[group.length - 1].end,
-      text: group.map(c => c.text).join(' ').replace(/\s+/g, ' ').trim(),
+      text: joinPhrases(group.map(c => c.text)),
     };
   }
 
@@ -1045,7 +1066,10 @@
     const videoId = params.get('v');
     capturedCache = { videoId, lang: params.get('lang'), cues };
 
-    if (pendingCapture && pendingCapture.videoId === videoId) {
+    // 語言也要對上：卸載再載入字幕模組時，播放器可能先把原本那一軌再抓一次，
+    // 先到的那份不是我們要的。下載其他語言時這一步錯了，存出來的會是英文
+    if (pendingCapture && pendingCapture.videoId === videoId
+        && (!pendingCapture.lang || pendingCapture.lang === params.get('lang'))) {
       clearTimeout(pendingCapture.timer);
       const pc = pendingCapture;
       pendingCapture = null;
@@ -1060,7 +1084,9 @@
     }
   }
 
-  function captureViaPlayer(track) {
+  // restoreTo：擷取完要把播放器切回哪一軌。下載其他語言時，使用者正開著 CC 看
+  // 英文字幕，不能抓完中文就把畫面上的字幕換成中文丟著
+  function captureViaPlayer(track, restoreTo = null) {
     return new Promise((resolve, reject) => {
       const player = document.getElementById('movie_player');
       if (!player || typeof player.loadModule !== 'function' || typeof player.setOption !== 'function') {
@@ -1074,11 +1100,14 @@
       const wasOn = typeof player.isSubtitlesOn === 'function' ? player.isSubtitlesOn() : true;
       pendingCapture = {
         videoId: getVideoId(),
+        lang: track.languageCode,
         resolve,
         reject,
         restore: () => {
           if (!wasOn && typeof player.unloadModule === 'function') {
             try { player.unloadModule('captions'); } catch (e) { /* ignore */ }
+          } else if (wasOn && restoreTo) {
+            try { player.setOption('captions', 'track', playerTrackOption(restoreTo)); } catch (e) { /* ignore */ }
           }
         },
       };
@@ -1094,16 +1123,19 @@
       try { player.unloadModule('captions'); } catch (e) { /* ignore */ }
       try {
         player.loadModule('captions');
-        const opt = track.kind === 'asr'
-          ? { languageCode: track.languageCode, kind: 'asr' }
-          : { languageCode: track.languageCode };
-        player.setOption('captions', 'track', opt);
+        player.setOption('captions', 'track', playerTrackOption(track));
       } catch (e) {
         clearTimeout(pendingCapture.timer);
         pendingCapture = null;
         reject(new Error(`播放器觸發失敗：${e.message}`));
       }
     });
+  }
+
+  function playerTrackOption(track) {
+    return track.kind === 'asr'
+      ? { languageCode: track.languageCode, kind: 'asr' }
+      : { languageCode: track.languageCode };
   }
 
   async function loadCues() {
@@ -1319,6 +1351,7 @@
         }
         if (type === 'gloss') return await llm.requestGloss(payload.entries);
         if (type === 'translate') return await llm.requestTranslate(payload.items);
+        if (type === 'paragraph') return await llm.requestParagraphs(payload.items);
         if (type === 'ask') return await llm.requestAsk(payload);
       } catch (e) {
         return { ok: false, code: (e && e.code) || 'net', error: String((e && e.message) || e) };
@@ -1806,7 +1839,7 @@
   // 按鈕文字就是「再點一次會發生什麼」，不必另外記狀態
   function updateTransAllBtn() {
     updateClearTransBtn();   // 兩顆都只看 transState，一起更新才不會有一顆是舊的
-    updateDownloadBtn();     // 它的 title 要報「含幾句譯文」，也跟著 transState 走
+    updateDownloadBtn();
     const btn = document.getElementById('el-trans-all');
     if (!btn) return;
     if (transState.running) {
@@ -1988,6 +2021,14 @@
   const BACKCHANNEL_WORDS = 3;   // 夾在兩個 >> 之間、這麼短的一句是附和（Yeah. / Mhm.）
   const PARA_MIN_TAIL = 120;     // 換段後到換人之前若只剩這麼一點，就不換，免得留下孤句
 
+  // 段落長度用「講多久」量，不是用字元數量：同樣講 30 秒，英文約 420 個字元、
+  // 中文只有一百四十字上下。直接數字元的話，所有上限（420、840、孤句的 120）
+  // 在中文字幕上都變成三倍長 —— 一段一分半鐘才換。所以漢字一個算三個字元。
+  const CJK_IDEOGRAPH_RE = /[\u3400-\u9fff\uf900-\ufaff]/g;
+  function spokenLength(s) {
+    return s.length + 2 * (s.match(CJK_IDEOGRAPH_RE) || []).length;
+  }
+
   // 自動字幕裡的 [music] / [laughter] / [clears throat]：字幕欄裡看得到無妨，
   // 存成要讀的稿子就是雜訊。只收全是英文字母與空白的方括號 —— [ __ ]（髒話遮罩）
   // 這類不是標記，留著
@@ -2049,7 +2090,7 @@
     const tail = new Array(pieces.length + 1).fill(0);
     for (let i = pieces.length - 1; i >= 0; i--) {
       const next = pieces[i + 1];
-      tail[i] = pieces[i].text.length + 1 + (next && !next.turn ? tail[i + 1] : 0);
+      tail[i] = spokenLength(pieces[i].text) + 1 + (next && !next.turn ? tail[i + 1] : 0);
     }
     const paras = [];
     const seen = new Set();
@@ -2069,7 +2110,7 @@
       }
       cur.pieces.push({ text: p.text, backchannel });
       if (!seen.has(p.ci)) { seen.add(p.ci); cur.cues.push(p.ci); }
-      chars += p.text.length + 1;
+      chars += spokenLength(p.text) + 1;
       afterBackchannel = backchannel;
 
       const gap = next ? next.start - p.end : Infinity;
@@ -2086,38 +2127,7 @@
 
   // 段落的原文：附和放進括號，讀的人才看得出那不是同一個人在講話
   function paragraphText(para) {
-    return para.pieces.map(p => (p.backchannel ? `(${p.text})` : p.text)).join(' ');
-  }
-
-  // trans 是與 cues 對齊的譯文陣列（沒翻的放 null）。刻意不在這裡查 transState ——
-  // 這一支是純函式，tools/test_transcript.js 才能直接從原始碼取出來跑。
-  //
-  // 排版上的幾個決定：
-  //   * 不硬斷行。斷了之後貼進 Word / 備忘錄就是一堆斷在半句的死行，無法重排
-  //   * 時間戳一段一個、放在段首。每句一個會把散文打成帳本
-  //   * 譯文獨立一列、跟著段落走，不跟原文混在同一行
-  function transcriptText(cues, trans, meta) {
-    const paras = transcriptParagraphs(cues);
-    const done = trans.filter(Boolean).length;
-    const head = [
-      meta.title,
-      meta.url,
-      `字幕軌：${meta.track} · 共 ${cues.length} 句 / ${paras.length} 段`
-        + (done ? ` · 譯文 ${done} 句` : '')
-        + ` · ${meta.date} 由 EchoLoop ${meta.version} 匯出`,
-    ];
-    const body = paras.map((para) => {
-      const lines = [`[${fmtTime(para.start)}] ${paragraphText(para)}`];
-      // 整段都沒翻就不加譯文列；翻了一半的那幾段要把缺口標出來 —— 悄悄少印
-      // 一句，使用者會以為原文就只有這樣
-      if (para.cues.some(i => trans[i])) {
-        // 中文句子之間不留空白：「。 結果」那個空隙在中文排版裡是錯的，
-        // 而（未翻譯）緊貼在前一句的句號後面讀起來正好
-        lines.push(`譯文：${para.cues.map(i => trans[i] || '（未翻譯）').join('')}`);
-      }
-      return lines.join('\n');
-    });
-    return `${head.join('\n')}\n\n${body.join('\n\n')}\n`;
+    return joinPhrases(para.pieces.map(p => (p.backchannel ? `(${p.text})` : p.text)));
   }
 
   // 純文字稿：同一套分段，但時間戳、標頭、譯文全部拿掉，只剩原文段落。要的是
@@ -2126,6 +2136,63 @@
   function transcriptPlainText(cues) {
     const body = transcriptParagraphs(cues).map(paragraphText);
     return `${body.join('\n\n')}\n`;
+  }
+
+  // ---------- 依語意分段（下載其他語言） ----------
+  //
+  // 規則分段靠的是句號與 >>。人工中文字幕兩樣都沒有：整支片沒有一個句號，
+  // 字幕行之間只用空白隔開，規則只剩停頓與長度可用，切出來的段落跟意思無關
+  // （「…但是 其實 當我們頻率 ↵↵ 高到一個程度的時候」）。所以這一條交給模型，
+  // 但只讓它回「從哪一行換段」，原文不經過它。
+  //
+  // 送出去的單位要比「句」細：沒有標點的中文，mergeIntoSentences 只能照 12 秒／
+  // 200 字硬切，換段點如果只能落在那些邊界上，模型看懂了也切不準。所以有漢字的
+  // 那幾句再照空白拆回字幕行（人工字幕換行與停頓的地方）。
+  const PARA_AI_CHUNK = 600;   // 一次送幾行：約 8–10k input tokens，回的索引只有幾十個
+
+  function paragraphUnits(cues) {
+    const units = [];
+    for (const p of transcriptPieces(cues)) {
+      const hasCjk = /[\u3400-\u9fff\uf900-\ufaff]/.test(p.text);
+      const parts = hasCjk ? p.text.split(' ').filter(Boolean) : [p.text];
+      parts.forEach((text, k) => units.push({ text, turn: p.turn && k === 0 }));
+    }
+    return units;
+  }
+
+  // breaks：新段落從哪幾個 unit 開始（0 不必在裡面）。不在範圍內、重複、亂序的
+  // 一律濾掉 —— 模型回的東西只當建議，排版由這裡決定。
+  function semanticParagraphText(units, breaks) {
+    const starts = new Set(breaks.filter(i => Number.isInteger(i) && i > 0 && i < units.length));
+    const paras = [];
+    let cur = [];
+    units.forEach((u, i) => {
+      if (i > 0 && starts.has(i) && cur.length) { paras.push(cur); cur = []; }
+      cur.push(u.text);
+    });
+    if (cur.length) paras.push(cur);
+    return `${paras.map(joinPhrases).join('\n\n')}\n`;
+  }
+
+  // 檔案開頭那一行：這份稿子花了多少錢、怎麼分的段。放進檔案而不是只跳 toast ——
+  // toast 幾秒就不見，檔案留著；而且退回規則分段時，這一行是事後唯一看得出來的地方。
+  // 失敗時也要報已經花掉的：第一批成功、第二批失敗，第一批的錢照樣付了。
+  function semanticCostLine(stats) {
+    const n = (x) => Number(x || 0).toLocaleString('en-US');
+    const spent = `${stats.requests} 次請求，輸入 ${n(stats.inTok)}／輸出 ${n(stats.outTok)} tokens，`
+      + `花費約 US$${(stats.usd || 0).toFixed(4)}`;
+    if (!stats.error) return `（EchoLoop 依語意分段：${stats.model}，${spent}）`;
+    return `（EchoLoop 未依語意分段：${stats.error}，改用停頓與長度分段。`
+      + (stats.requests ? `已花掉 ${spent}）` : '沒有花費）');
+  }
+
+  // 模型回的索引是否可信：整批落在範圍外（它把索引重新編號了，見 README「模型把
+  // 索引重新編號」）就不能照收 —— 照收會讓整份的段落錯位，而且看起來完全正常
+  function acceptBreaks(items, from, to) {
+    const nums = (items || []).filter(Number.isInteger);
+    const inRange = nums.filter(i => i > from && i < to);
+    if (nums.length && inRange.length < nums.length * 0.8) return null;
+    return inRange;
   }
 
   // 檔名用影片標題：下載資料夾裡一眼看得出是哪一部。要擋的是三件會讓檔案
@@ -2142,6 +2209,23 @@
       .replace(/[.\s]+$/, '')
       .trim();
     return `${safe || videoId || 'transcript'}-${suffix}.txt`;
+  }
+
+  // 「下載其他語言」選單的順序。一部 TED 演講可以有五十條字幕軌，照 YouTube 給的
+  // 順序（看起來是隨機的）排，要的那一條會埋在中間。這裡只把中文提到最前面：
+  // 繁體（台灣、香港、Hant）先、其他中文次之，其餘照原順序。目前顯示中的那一軌
+  // 不列 —— 它已經有「下載全文」了。
+  function otherTrackOrder(tracks, current) {
+    const rank = (t) => {
+      const lc = String(t.languageCode || '');
+      if (/^zh-(TW|HK|MO|Hant)/i.test(lc)) return 0;
+      if (/^zh/i.test(lc)) return 1;
+      return 2;
+    };
+    return tracks
+      .map((t, i) => i)
+      .filter(i => i !== current)
+      .sort((a, b) => rank(tracks[a]) - rank(tracks[b]) || a - b);
   }
 
   // 存檔這一步桌面與手機不一樣：iOS app 的 WKWebView 沒有接 WKDownloadDelegate，
@@ -2164,30 +2248,114 @@
     return 'file';
   }
 
-  async function downloadTranscript(plain = false) {
+  async function downloadPlainTranscript() {
     if (!state.cues.length) { toast('EchoLoop：字幕還沒載入，沒有可下載的內容'); return; }
-    const videoId = getVideoId();
-    const title = videoTitle();
-    if (plain) {
-      const how = await saveTextFile(transcriptFilename(title, videoId, '純文字'),
-        transcriptPlainText(state.cues), undefined, '純文字稿');
-      if (how === 'file') toast(`EchoLoop：已下載純文字稿（${state.cues.length} 句）`);
-      return;
+    const how = await saveTextFile(transcriptFilename(videoTitle(), getVideoId(), '純文字'),
+      transcriptPlainText(state.cues), undefined, '純文字稿');
+    if (how === 'file') toast(`EchoLoop：已下載純文字稿（${state.cues.length} 句）`);
+  }
+
+  // 回傳 { breaks, stats }，或 { error, stats } 說明為什麼沒辦法（呼叫端改用規則
+  // 分段）。stats 是花費，寫進檔案開頭。onProgress(第幾批, 共幾批)
+  async function semanticBreaks(units, onProgress) {
+    const stats = { model: GLOSS_MODEL, requests: 0, inTok: 0, outTok: 0, usd: 0 };
+    const fail = (error) => ({ error, stats: Object.assign(stats, { error }) });
+    if (!(await probeBridge())) return fail(noBridgeMsg('分段'));
+    const blocked = llmBlockReason();
+    if (blocked) return fail(blocked);
+    const breaks = [];
+    const total = Math.ceil(units.length / PARA_AI_CHUNK);
+    for (let from = 0; from < units.length; from += PARA_AI_CHUNK) {
+      const to = Math.min(units.length, from + PARA_AI_CHUNK);
+      if (onProgress) onProgress(from / PARA_AI_CHUNK + 1, total);
+      const res = await callBridge({
+        type: 'paragraph',
+        items: units.slice(from, to).map((u, n) => ({ i: from + n, text: u.text })),
+      }, TRANS_TIMEOUT_MS);
+      if (!res || !res.ok) { handleGlossError(res); return fail('API 呼叫失敗'); }
+      // 資料庫的 usage_events.feature 只收 gloss / trans / ask（CHECK 限制），送一個
+      // 新值會讓整批雲端紀錄被拒。分段算在「翻譯類」裡，見 README
+      recordUsage(res.usage, null, { feature: 'trans' });
+      stats.requests += 1;
+      stats.inTok += (res.usage && res.usage.input_tokens) || 0;
+      stats.outTok += (res.usage && res.usage.output_tokens) || 0;
+      stats.usd += modelCostUsd(GLOSS_MODEL, res.usage);
+      const got = acceptBreaks(res.items, from, to);
+      if (!got) return fail('模型回的段落編號對不上');
+      breaks.push(...got);
     }
-    const track = state.tracks[state.trackIndex];
-    const trans = state.cues.map(c => transState.map.get(sentHash(c.text)) || null);
-    const text = transcriptText(state.cues, trans, {
-      title,
-      url: videoId ? `https://www.youtube.com/watch?v=${videoId}` : location.href,
-      track: track ? trackLabel(track) : '（未知字幕軌）',
-      date: new Date().toISOString().slice(0, 10),
-      version: ECHOLOOP_VERSION,
-    });
-    const how = await saveTextFile(transcriptFilename(title, videoId), text);
-    if (how !== 'file') return;   // 剪貼簿那條路由 copyText 自己報告成敗
-    const done = trans.filter(Boolean).length;
-    toast(`EchoLoop：已下載 ${state.cues.length} 句`
-      + (done ? `，含 ${done} 句譯文` : ''));
+    return { breaks, stats };
+  }
+
+  // 下載另一條字幕軌，不動字幕欄：使用者是在用英文那軌精聽，要的是「順便把
+  // 中文那份存下來」，不是切過去。存的是要讀的稿子：不帶時間、不帶標頭，段落
+  // 依語意分（花一次 API）；分不了就退回規則分段，並且講出來。
+  let otherTrackBusy = false;
+  async function downloadOtherTrack(index) {
+    const track = state.tracks[index];
+    if (!track) return;
+    // 播放器擷取一次只能等一條；字幕欄還在載入時插隊，會把它那條擠掉
+    if (otherTrackBusy || pendingCapture) { toast('EchoLoop：還有字幕在載入，稍等一下再試'); return; }
+    otherTrackBusy = true;
+    const label = trackLabel(track);
+    const videoId = getVideoId();
+    setOtherTrackStatus(`「${label}」抓取中…`);
+    try {
+      let cues;
+      try {
+        cues = await fetchDirect(track);
+      } catch (e) {
+        cues = await captureViaPlayer(track, state.tracks[state.trackIndex] || null);
+      }
+      if (getVideoId() !== videoId) return;   // 抓的時候換了影片，存出去會掛錯標題
+      if (!cues.length) { toast(`EchoLoop：「${label}」這一軌沒有內容`); return; }
+      const units = paragraphUnits(cues);
+      const got = await semanticBreaks(units, (k, total) => {
+        setOtherTrackStatus(`「${label}」依語意分段中…`
+          + (total > 1 ? `（${k}/${total}）` : ''));
+      });
+      if (getVideoId() !== videoId) return;
+      const body = got.breaks ? semanticParagraphText(units, got.breaks) : transcriptPlainText(cues);
+      const text = `${semanticCostLine(got.stats)}\n\n${body}`;
+      const how = await saveTextFile(transcriptFilename(videoTitle(), videoId, `${label}字幕`), text,
+        undefined, `「${label}」字幕`);
+      if (how !== 'file') return;
+      toast(got.breaks
+        ? `EchoLoop：已下載「${label}」字幕，依語意分成 ${body.trim().split('\n\n').length} 段`
+          + `，花費約 US$${got.stats.usd.toFixed(4)}`
+        : `EchoLoop：已下載「${label}」字幕，但沒有依語意分段（${got.error}），改用停頓與長度分段`);
+    } catch (e) {
+      toast(`EchoLoop：「${label}」字幕抓取失敗：${e.message}`);
+    } finally {
+      otherTrackBusy = false;
+      setOtherTrackStatus(null);
+    }
+  }
+
+  // 轉換中的狀態直接顯示在選單上（剛剛點的地方）並鎖住選單。toast 幾秒就消失，
+  // 一部長片分段要十幾秒，中間什麼都看不到的話，使用者會以為沒點到而再點一次。
+  let otherTrackStatus = null;
+  function setOtherTrackStatus(text) {
+    otherTrackStatus = text;
+    refreshOtherTrackSelect();
+  }
+
+  function refreshOtherTrackSelect() {
+    const select = document.getElementById('el-dl-lang');
+    if (!select) return;
+    const order = otherTrackOrder(state.tracks, state.trackIndex);
+    const placeholder = el('option', null,
+      otherTrackStatus || (nativeBridge ? '複製其他語言…' : '下載其他語言…'));
+    placeholder.value = '';
+    select.replaceChildren(placeholder, ...order.map((i) => {
+      const opt = el('option', null, trackLabel(state.tracks[i]));
+      opt.value = String(i);
+      return opt;
+    }));
+    select.value = '';
+    select.disabled = Boolean(otherTrackStatus);
+    select.classList.toggle('el-busy', Boolean(otherTrackStatus));
+    select.style.display = order.length ? '' : 'none';
   }
 
   function updateDownloadBtn() {
@@ -2197,17 +2365,6 @@
       plainBtn.title = plainBtn.disabled ? '字幕載入後才能下載'
         : `只有原文段落：不帶時間、標頭與譯文${nativeBridge ? '（複製到剪貼簿）' : '，存成 .txt'}`;
     }
-    const btn = document.getElementById('el-dl-text');
-    if (!btn) return;
-    btn.disabled = !state.cues.length;
-    if (btn.disabled) {
-      btn.title = '字幕載入後才能下載';
-      return;
-    }
-    const done = state.cues.length - transMissingCount();
-    const what = nativeBridge ? '複製到剪貼簿' : '存成 .txt';
-    btn.title = `把整部影片的字幕分段${what}（${state.cues.length} 句`
-      + (done ? `，含 ${done} 句譯文` : '，目前沒有譯文') + '）';
   }
 
   // ---------- 切詞與過濾（對應 tools/echoloop_text.py） ----------
@@ -3048,6 +3205,7 @@
     trackSelect.title = '選擇字幕軌';
     trackSelect.addEventListener('change', () => {
       state.trackIndex = Number(trackSelect.value);
+      refreshOtherTrackSelect();
       loadCues();
     });
 
@@ -3079,21 +3237,25 @@
     const transClearBtn = el('button', 'el-btn el-btn-sm el-btn-quiet', '清除譯文');
     transClearBtn.id = 'el-trans-clear';
     transClearBtn.addEventListener('click', clearVideoTranslations);
-    // 下載緊貼「全部翻譯」：兩顆都是非破壞性的主要動作，而且下載會順手帶上譯文，
-    // 放在一起才看得出先後關係（先翻完再下載＝中英對照的檔案）
-    const dlBtn = el('button', 'el-btn el-btn-sm', nativeBridge ? '複製全文' : '下載全文');
-    dlBtn.id = 'el-dl-text';
-    // 不能直接把 downloadTranscript 交給 listener：它會收到 click event 當第一個
-    // 參數，而 event 是 truthy —— 「下載全文」就會悄悄變成純文字版
-    dlBtn.addEventListener('click', () => downloadTranscript(false));
-    // 純文字稿緊跟在後：同一件事的另一種格式，分開放會讓人以為是不同功能
+    // 「下載全文」（帶時間戳與譯文）在 v0.41.0 拿掉了，只留要讀的稿子
     const plainBtn = el('button', 'el-btn el-btn-sm',
       nativeBridge ? '複製純文字' : '下載純文字');
     plainBtn.id = 'el-dl-plain';
-    plainBtn.addEventListener('click', () => downloadTranscript(true));
+    // 包一層箭頭函式：listener 會收到 click event，別讓它變成某個參數
+    plainBtn.addEventListener('click', () => downloadPlainTranscript());
+    // 其他語言用選單而不是按鈕：要問的是「哪一條」，一顆按鈕回答不了。選完立刻
+    // 下載並跳回提示字，同一條可以再選一次
+    const langSelect = el('select', 'el-dl-lang');
+    langSelect.id = 'el-dl-lang';
+    langSelect.title = '把另一條字幕軌（例如中文）存成純文字稿，依語意分段（會呼叫一次 API），不切換字幕欄';
+    langSelect.addEventListener('change', () => {
+      const v = langSelect.value;
+      langSelect.value = '';
+      if (v !== '') downloadOtherTrack(Number(v));
+    });
     const transStatus = el('span', 'el-trans-status');
     transStatus.id = 'el-trans-status';
-    tools.append(transAllBtn, dlBtn, plainBtn, transStatus, transClearBtn);
+    tools.append(transAllBtn, plainBtn, langSelect, transStatus, transClearBtn);
 
     // 選段模式的指示列（點第一個字 → 點第二個字），只在選段中出現
     const pickHint = el('div', 'el-pick-hint');
@@ -3232,6 +3394,7 @@
     });
     if (state.trackIndex >= 0) select.value = String(state.trackIndex);
     select.style.display = state.tracks.length ? '' : 'none';
+    refreshOtherTrackSelect();
   }
 
   function renderCueList() {

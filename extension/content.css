@@ -410,6 +410,25 @@
   white-space: nowrap;
 }
 
+/* 「下載其他語言」選單：外觀跟按鈕列一致，寬度跟著內容走，不搶狀態文字的位置 */
+.el-dl-lang {
+  flex: 0 1 auto;
+  max-width: 10em;
+  min-width: 0;
+  background: #222;
+  color: #eee;
+  border: 1px solid #555;
+  border-radius: 4px;
+  font-size: 12px;
+  padding: 2px;
+}
+
+.el-dl-lang.el-busy {
+  max-width: none;
+  color: #3ea6ff;
+  opacity: 1;
+}
+
 .el-track-select {
   flex: 1;
   min-width: 0;
@@ -1161,7 +1180,8 @@
   min-width: 44px;
 }
 
-#el-sidebar.el-mobile .el-track-select {
+#el-sidebar.el-mobile .el-track-select,
+#el-sidebar.el-mobile .el-dl-lang {
   min-height: 32px;
   font-size: 14px;
 }
@@ -1171,7 +1191,6 @@
 }
 
 #el-sidebar.el-mobile #el-trans-all,
-#el-sidebar.el-mobile #el-dl-text,
 #el-sidebar.el-mobile #el-dl-plain,
 #el-sidebar.el-mobile #el-trans-clear {
   min-height: 32px;

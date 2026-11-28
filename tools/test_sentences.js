@@ -190,5 +190,17 @@ check('略過空白與滾動重複段，併成兩句', cues.length === 2, cues);
 check('句子文字正確', cues[0].text === 'I went to the store and bought milk.' &&
   cues[1].text === 'Then I left.', cues);
 
+console.log('中文字幕');
+{
+  const zh = mergeIntoSentences(chain(['我大學的時候主修政治。大家', '都要寫一篇論文。']));
+  check('全形句號後面沒有空白也會切句', zh.length === 2, zh.map(c => c.text));
+  check('中文句子接起來不留多餘空白',
+    zh.map(c => c.text).join('|') === '我大學的時候主修政治。|大家都要寫一篇論文。'
+    || zh.map(c => c.text).join('|') === '我大學的時候主修政治。|大家 都要寫一篇論文。',
+    zh.map(c => c.text));
+  check('「」收尾的句子算句尾', isSentenceEnd('他說：「我明天再寫。」'));
+  check('沒有句號的中文不算句尾', !isSentenceEnd('我大學的時候'));
+}
+
 console.log(failed ? `\n${failed} 項失敗` : '\n全部通過');
 process.exit(failed ? 1 : 0);

@@ -25,14 +25,17 @@ function slice(fromAnchor, toAnchor) {
 }
 
 const {
-  transcriptParagraphs, transcriptText, transcriptPlainText, transcriptFilename,
+  transcriptParagraphs, transcriptPlainText, transcriptFilename,
+  otherTrackOrder, joinPhrases, paragraphUnits, semanticParagraphText, acceptBreaks, semanticCostLine,
   PARA_GAP_SEC, PARA_MAX_CHARS, PARA_MAX_SENTS, PARA_HARD_CHARS,
 } = new Function(`
   ${slice('function fmtTime(', 'function el(')}
   ${slice('const ABBREV', '// 一段字幕中間就結束一句')}
+  ${slice('const CJK_PUNCT', 'function joinCues(')}
   ${slice('const PARA_GAP_SEC', 'async function saveTextFile(')}
   return {
-    transcriptParagraphs, transcriptText, transcriptPlainText, transcriptFilename,
+    transcriptParagraphs, transcriptPlainText, transcriptFilename,
+    otherTrackOrder, joinPhrases, paragraphUnits, semanticParagraphText, acceptBreaks, semanticCostLine,
     PARA_GAP_SEC, PARA_MAX_CHARS, PARA_MAX_SENTS, PARA_HARD_CHARS,
   };
 `)();
@@ -44,13 +47,6 @@ function check(name, cond, extra) {
   console.log(`  ✗ ${name}`, extra !== undefined ? JSON.stringify(extra, null, 1) : '');
 }
 
-const META = {
-  title: '範例影片',
-  url: 'https://www.youtube.com/watch?v=abc123',
-  track: 'English',
-  date: '2026-11-01',
-  version: '0.0.0',
-};
 
 // 首尾相接的句子（自動字幕的形態：停頓全部是 0）
 function chain(texts, secEach = 3, gap = 0) {
@@ -219,59 +215,6 @@ console.log('音效標記');
     && texts(paras)[1] === 'Now, is there a specific one?', texts(paras));
 }
 
-console.log('整篇排版');
-{
-  const cues = chain(['First.', 'Second.'], 3, 0);
-  const text = transcriptText(cues, [null, null], META);
-  const lines = text.split('\n');
-  check('前三行是標題、網址、字幕軌資訊',
-    lines[0] === META.title && lines[1] === META.url && lines[2].startsWith('字幕軌：English'),
-    lines.slice(0, 3));
-  check('標頭有句數與段數', /共 2 句 \/ 1 段/.test(lines[2]), lines[2]);
-  check('沒有譯文時標頭不提譯文', !lines[2].includes('譯文'), lines[2]);
-  check('標頭與本文之間空一行', lines[3] === '', lines.slice(3, 5));
-  check('段首是時間戳', lines[4].startsWith('[0:00] '), lines[4]);
-  check('同段的句子併成一行', lines[4] === '[0:00] First. Second.', lines[4]);
-  check('結尾只有一個換行', text.endsWith('.\n') && !text.endsWith('\n\n'), text.slice(-6));
-}
-{
-  // 不硬斷行：貼進 Word / 備忘錄要能自己重排，斷過的行永遠重排不回來
-  const cues = chain(sentences(30, 'a rather long sentence here'));
-  const body = transcriptText(cues, [], META).trimEnd().split('\n\n').slice(1);
-  check('每段原文都是單一行（不硬斷行）',
-    body.every(p => p.split('\n').length === 1), body.map(p => p.split('\n').length));
-  check('段落之間空一行', body.length === transcriptParagraphs(cues).length,
-    [body.length, transcriptParagraphs(cues).length]);
-}
-
-console.log('譯文');
-{
-  const cues = chain(['First.', 'Second.'], 3, 0);
-  const text = transcriptText(cues, ['第一句。', '第二句。'], META);
-  const lines = text.split('\n');
-  check('譯文獨立一列、跟著段落走', lines[5] === '譯文：第一句。第二句。', lines[5]);
-  check('中文句子之間不留空白', !/。 /.test(lines[5]), lines[5]);
-  check('標頭報譯文句數', /譯文 2 句/.test(lines[2]), lines[2]);
-}
-{
-  // 翻一半（中途按停止）：缺的那句要標出來。悄悄少印一句，使用者會以為
-  // 原文就只有這樣 —— 這正是這支測試最重要的一條。
-  const cues = chain(['First.', 'Second.'], 3, 0);
-  const text = transcriptText(cues, ['第一句。', null], META);
-  check('同段裡沒翻的句子標成（未翻譯）',
-    text.includes('譯文：第一句。（未翻譯）'), text);
-}
-{
-  // 整段都沒翻就不要印一列全是（未翻譯）的噪音
-  const cues = chain(sentences(12), 3, 0);
-  const trans = sentences(12).map((_, i) => (i < 6 ? `譯 ${i + 1}` : null));
-  const text = transcriptText(cues, trans, META);
-  const paras = text.split('\n\n').slice(1);
-  check('完全沒譯文的段落不加譯文列',
-    paras[0].includes('譯文：') && !paras[1].includes('譯文：'), paras);
-  check('未翻譯標記只出現在半翻的段落', !text.includes('（未翻譯）'), text);
-}
-
 console.log('純文字稿');
 {
   const cues = chain(sentences(13));
@@ -290,13 +233,15 @@ console.log('純文字稿');
   check('沒有字幕時是空稿而不是丟錯', transcriptPlainText([]) === '\n');
 }
 
-// 接線：downloadTranscript(plain) 若被直接交給 addEventListener，第一個參數會是
-// click event（truthy），「下載全文」就悄悄變成純文字版 —— 不報錯、檔案也照樣存得出來
+// 接線：下載函式若被直接交給 addEventListener，第一個參數會是 click event。
+// 純文字那顆現在不收參數，但哪天加了參數就會悄悄壞掉 —— 不報錯、檔案也照樣存得出來
 {
-  const direct = /addEventListener\(\s*'click'\s*,\s*downloadTranscript\s*\)/.test(src);
-  check('按鈕不直接把 downloadTranscript 當 listener（event 會被當成 plain）', !direct);
-  check('兩顆按鈕各自明確傳入 plain',
-    src.includes('downloadTranscript(false)') && src.includes('downloadTranscript(true)'));
+  check('純文字鈕包一層箭頭函式，不直接把下載函式當 listener',
+    !/addEventListener\(\s*'click'\s*,\s*downloadPlainTranscript\s*\)/.test(src)
+    && src.includes('() => downloadPlainTranscript()'));
+  check('「下載全文」整條拿掉了（按鈕、函式、帶時間戳的排版）',
+    !src.includes('el-dl-text') && !src.includes('function transcriptText(')
+    && !src.includes('downloadTranscript('));
 }
 
 console.log('檔名');
@@ -328,6 +273,118 @@ console.log('檔名');
   check('中文標題原樣保留',
     transcriptFilename('英文精聽 第 3 課', 'vid') === '英文精聽 第 3 課-字幕.txt',
     transcriptFilename('英文精聽 第 3 課', 'vid'));
+}
+
+console.log('中文字幕');
+{
+  check('英文片段之間補空白',
+    joinPhrases(['I went', 'home.']) === 'I went home.', joinPhrases(['I went', 'home.']));
+  check('全形標點後面不留空白',
+    joinPhrases(['我們今天，', '要談拖延。', '「這很難」']) === '我們今天，要談拖延。「這很難」',
+    joinPhrases(['我們今天，', '要談拖延。', '「這很難」']));
+  check('沒有標點的中文字幕行之間留空白（那是停頓的地方）',
+    joinPhrases(['我大學的時候', '主修政治']) === '我大學的時候 主修政治',
+    joinPhrases(['我大學的時候', '主修政治']));
+  check('「…」不算中文標點，英文的 well… so 不會黏起來',
+    joinPhrases(['well…', 'so']) === 'well… so', joinPhrases(['well…', 'so']));
+  check('空片段略過', joinPhrases(['a', '', '  ', 'b']) === 'a b', joinPhrases(['a', '', '  ', 'b']));
+
+  // 有標點的中文字幕：句號後換段的規則照樣適用，段內不會冒出「。 」
+  const zh = chain([
+    '大學的時候，我主修政治。',
+    '大家都要寫一篇很長的論文。',
+    '我本來打算一年慢慢寫。',
+    '結果拖到最後兩天才動手。',
+    '那篇論文寫得非常糟糕。',
+    '教授卻說這是傑作。',
+    '從那以後我開始研究拖延。',
+  ]);
+  const plain = transcriptPlainText(zh);
+  check('中文段落裡句號後面沒有空白', !/[。，] /.test(plain), plain);
+  check('剩下的只有一句時不換段（孤句規則對中文一樣有效）',
+    plain.trim().split('\n\n').length === 1, plain);
+
+  // 沒有標點的長句（人工中文字幕常見的樣子）：每句 60 個漢字，若照字元數量，
+  // 420 字要七句才到；照講話長度，三句（約 540）就該換了
+  const longZh = chain(Array.from({ length: 9 }, (_, i) =>
+    `第${'一二三四五六七八九'[i]}句${'拖延的人腦袋裡住著一隻只想玩樂的猴子'.repeat(3)}`), 12, 0);
+  const longParas = transcriptParagraphs(longZh);
+  check('中文照講話長度換段，不會三倍長才換',
+    longParas.length >= 3 && longParas.every(p => p.pieces.length <= 3),
+    longParas.map(p => p.pieces.length));
+}
+
+console.log('依語意分段');
+{
+  // 人工中文字幕的真實樣子：沒有句號，字幕行之間用空白隔開
+  const cues = chain(['嗨 ! 哈囉 這片 之前講了很多', '揚升啊 生命的現象啊', '>> 我們總覺得說 生命是連續的', 'Hello there.']);
+  const units = paragraphUnits(cues);
+  check('有漢字的句子照空白拆回字幕行',
+    JSON.stringify(units.slice(0, 4).map(u => u.text)) === JSON.stringify(['嗨', '!', '哈囉', '這片']),
+    units.map(u => u.text));
+  check('換人說話（>>）記在拆出來的第一行',
+    units.find(u => u.text === '我們總覺得說').turn === true
+    && units.find(u => u.text === '生命是連續的').turn === false, units);
+  check('沒有漢字的句子不拆', units[units.length - 1].text === 'Hello there.', units);
+
+  const u = ['一', '二', '三', '四', '五'].map(text => ({ text }));
+  check('照索引換段，段內接字',
+    semanticParagraphText(u, [2, 4]) === '一 二\n\n三 四\n\n五\n', semanticParagraphText(u, [2, 4]));
+  check('0、超出範圍、重複、亂序、非整數都濾掉',
+    semanticParagraphText(u, [0, 4, 2, 2, 99, -1, 1.5]) === '一 二\n\n三 四\n\n五\n',
+    semanticParagraphText(u, [0, 4, 2, 2, 99, -1, 1.5]));
+  check('沒有換段點時整份一段', semanticParagraphText(u, []) === '一 二 三 四 五\n');
+  check('原文一字不漏、順序不變',
+    semanticParagraphText(units, [3, 7]).replace(/\s+/g, '') === units.map(x => x.text).join('').replace(/\s+/g, ''));
+  check('沒有時間戳', !/\[\d+:\d{2}\]/.test(semanticParagraphText(units, [3])));
+
+  check('範圍內的索引照收', JSON.stringify(acceptBreaks([610, 650], 600, 1200)) === '[610,650]');
+  check('落在這一批之外（模型從 0 重新編號）整批不收',
+    acceptBreaks([10, 50, 90], 600, 1200) === null);
+  check('零星一兩個超出範圍就只丟那幾個',
+    JSON.stringify(acceptBreaks([610, 620, 630, 640, 650, 2000], 600, 1200)) === '[610,620,630,640,650]');
+  check('模型說整批都不換段也接受（回空陣列）', JSON.stringify(acceptBreaks([], 0, 600)) === '[]');
+  check('非整數的回應略過', JSON.stringify(acceptBreaks(['3', 5, null], 0, 600)) === '[5]');
+}
+
+console.log('檔案開頭的花費');
+{
+  const ok = semanticCostLine({ model: 'claude-haiku-4-5', requests: 2, inTok: 13812, outTok: 96, usd: 0.014292 });
+  check('成功：模型、請求次數、tokens、金額都在',
+    ok === '（EchoLoop 依語意分段：claude-haiku-4-5，2 次請求，輸入 13,812／輸出 96 tokens，花費約 US$0.0143）', ok);
+  const none = semanticCostLine({ model: 'claude-haiku-4-5', requests: 0, inTok: 0, outTok: 0, usd: 0, error: '已達今日查詢上限' });
+  check('還沒送就失敗：講原因、講沒有花費',
+    none.includes('未依語意分段：已達今日查詢上限') && none.includes('沒有花費'), none);
+  const half = semanticCostLine({ model: 'claude-haiku-4-5', requests: 1, inTok: 7000, outTok: 40, usd: 0.0072, error: 'API 呼叫失敗' });
+  check('送了一批才失敗：已經付掉的錢照樣報出來',
+    half.includes('未依語意分段') && half.includes('已花掉 1 次請求') && half.includes('US$0.0072'), half);
+  check('下載的檔案開頭就是這一行',
+    src.includes('const text = `${semanticCostLine(got.stats)}\\n\\n${body}`;'));
+}
+
+console.log('其他語言的選單順序');
+{
+  const tracks = [
+    { languageCode: 'tr' }, { languageCode: 'zh-CN' }, { languageCode: 'en' },
+    { languageCode: 'ja' }, { languageCode: 'zh-TW' }, { languageCode: 'en', kind: 'asr' },
+    { languageCode: 'zh-Hant' },
+  ];
+  const order = otherTrackOrder(tracks, 2);
+  check('目前那一軌不列', !order.includes(2), order);
+  check('繁體中文最前、再來簡體、其餘照原順序',
+    JSON.stringify(order) === JSON.stringify([4, 6, 1, 0, 3, 5]), order);
+  check('沒有選中的軌（-1）時全部列出', otherTrackOrder(tracks, -1).length === tracks.length);
+  check('只有一軌時選單是空的', otherTrackOrder([{ languageCode: 'en' }], 0).length === 0);
+}
+
+console.log('下載其他語言不會把 event 當成索引');
+{
+  check('選單的 change 讀的是 value，不是把函式直接交給 listener',
+    !/addEventListener\(\s*'change'\s*,\s*downloadOtherTrack\s*\)/.test(src)
+    && src.includes('downloadOtherTrack(Number(v))'));
+  check('其他語言的檔名帶上字幕軌名稱',
+    transcriptFilename('Talk', 'vid', '中文（台灣）字幕') === 'Talk-中文（台灣）字幕.txt',
+    transcriptFilename('Talk', 'vid', '中文（台灣）字幕'));
 }
 
 console.log(failed ? `\n${failed} 項失敗` : '\n全部通過');
