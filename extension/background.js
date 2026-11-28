@@ -167,7 +167,7 @@ async function sendToAnthropic(body) {
 const noLlm = async () => ({ ok: false, code: 'nollm' });
 const llm = (typeof EchoLoopLLM !== 'undefined')
   ? EchoLoopLLM.createLlm(sendToAnthropic)
-  : { requestGloss: noLlm, requestTranslate: noLlm, requestAsk: noLlm };
+  : { requestGloss: noLlm, requestTranslate: noLlm, requestParagraphs: noLlm, requestAsk: noLlm };
 const requestGloss = llm.requestGloss;
 const requestTranslate = llm.requestTranslate;
 const requestAsk = llm.requestAsk;
@@ -1130,6 +1130,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       return false;
     }
     requestTranslate(msg.items).then(sendResponse);
+    return true;
+  }
+
+  if (msg.type === 'paragraph') {
+    if (!Array.isArray(msg.items) || !msg.items.length) {
+      sendResponse({ ok: false, code: 'badreq' });
+      return false;
+    }
+    llm.requestParagraphs(msg.items).then(sendResponse);
     return true;
   }
 

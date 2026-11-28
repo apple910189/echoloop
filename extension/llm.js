@@ -164,6 +164,33 @@
     additionalProperties: false,
   };
 
+  // ---------- 依語意分段（下載其他語言的字幕） ----------
+  //
+  // 模型只回「新段落從哪一行開始」的索引，**原文一個字都不經過模型**：讓它重寫
+  // 整篇的話輸出跟輸入一樣長（貴五到十倍），而且它會順手改字 —— 字幕是別人翻好
+  // 的稿子，改了使用者也看不出來。
+  //
+  // 人工中文字幕常常整支片沒有一個句號，用規則只能照停頓或長度切；這一步才是
+  // 真的看意思。
+  const PARA_SYSTEM =
+    '你在幫一份影片字幕分段。使用者會給你連續的字幕片段，每行是「索引 TAB 片段」，' +
+    '依時間順序排列。片段可能是任何語言，也可能完全沒有標點。' +
+    '請依照語意決定段落：一段講一個完整的意思，換話題、換人說話、從舉例回到論點時換段。規則：\n' +
+    '(1) 只回「新段落從這一行開始」的那些索引；第一行不用回。\n' +
+    '(2) **索引原封不動抄回來**，不要重新編號、不要改成從 0 開始。\n' +
+    '(3) 一段大約是朗讀 20 到 60 秒的量（中文約 80 到 250 字）。' +
+    '不要一兩行就換段，也不要整份不分段。\n' +
+    '(4) 不要改寫、不要翻譯，除了索引之外什麼都不要回。';
+
+  const PARA_SCHEMA = {
+    type: 'object',
+    properties: {
+      items: { type: 'array', items: { type: 'integer' } },
+    },
+    required: ['items'],
+    additionalProperties: false,
+  };
+
   // send() 由呼叫端提供，見檔頭的契約說明
   function createLlm(send) {
     async function callClaude({ system, schema, payload, messages, maxTokens, model, effort }) {
@@ -275,6 +302,17 @@
       });
     }
 
+    // items: [{ i, text }] → items: [i…]（新段落開始的索引）
+    function requestParagraphs(items) {
+      return callClaude({
+        system: PARA_SYSTEM,
+        schema: PARA_SCHEMA,
+        // 回的只是索引：一段一個、每個幾個 token。600 行頂多四五十段
+        maxTokens: 1500,
+        payload: items.map(e => `${e.i}\t${clean(e.text)}`).join('\n'),
+      });
+    }
+
     // ---------- AI 提問 ----------
     //
     // 與詞義／翻譯的差別：這裡沒有 schema（回純文字）、要帶多輪對話、而且模型可選。
@@ -294,7 +332,7 @@
       });
     }
 
-    return { requestGloss, requestTranslate, requestAsk };
+    return { requestGloss, requestTranslate, requestParagraphs, requestAsk };
   }
 
   root.EchoLoopLLM = { createLlm, API_URL, MODEL, ASK_MODELS, MAX_TOKENS, ASK_MAX_TOKENS };

@@ -85,6 +85,22 @@ const okText = (t) => ({
     check('max_tokens 隨句數放大', seen[0].max_tokens === 300 + 2 * 160, seen[0].max_tokens);
   }
 
+  console.log('依語意分段：只回索引，原文不經過模型');
+  {
+    const { seen, llm } = fake(okJson({ items: [602, 610] }));
+    const res = await llm.requestParagraphs([
+      { i: 600, text: '嗨 哈囉' }, { i: 601, text: '這片\t之前' }, { i: 602, text: '我們總覺得說' },
+    ]);
+    check('回傳的 items 就是索引陣列', res.ok && JSON.stringify(res.items) === '[602,610]', res);
+    const b = seen[0];
+    check('一行一個片段、索引照送（不從 0 重編）',
+      b.messages[0].content === '600\t嗨 哈囉\n601\t這片 之前\n602\t我們總覺得說', b.messages[0].content);
+    check('schema 是整數陣列',
+      b.output_config.format.schema.properties.items.items.type === 'integer');
+    check('用便宜的 haiku', b.model === 'claude-haiku-4-5', b.model);
+    check('max_tokens 很小（只回索引）', b.max_tokens <= 2000, b.max_tokens);
+  }
+
   console.log('提問：純文字、多輪、模型白名單');
   {
     const { seen, llm } = fake(okText('這裡的 endorse 是公開表態支持。'));
