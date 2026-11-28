@@ -1982,31 +1982,111 @@
   // 時再分一次段：讀的單位是段落，不是句子。
 
   const PARA_GAP_SEC = 1.6;      // 停頓超過這麼久就換段（比 SENT_GAP_SEC 寬，句中停頓不算）
-  const PARA_MAX_CHARS = 420;    // 一段最長字元數
-  const PARA_MAX_SENTS = 6;      // 一段最多幾句
+  const PARA_MAX_CHARS = 420;    // 段落到這個長度就「該」換了 —— 但要等到句尾
+  const PARA_MAX_SENTS = 6;      // 同上，以片段數計
+  const PARA_HARD_CHARS = 840;   // 等不到句尾時的硬上限，免得一段無限長下去
+  const BACKCHANNEL_WORDS = 3;   // 夾在兩個 >> 之間、這麼短的一句是附和（Yeah. / Mhm.）
+  const PARA_MIN_TAIL = 120;     // 換段後到換人之前若只剩這麼一點，就不換，免得留下孤句
 
-  // 把句子的索引分組成段落。三個條件任一成立就收掉這一段。
+  // 自動字幕裡的 [music] / [laughter] / [clears throat]：字幕欄裡看得到無妨，
+  // 存成要讀的稿子就是雜訊。只收全是英文字母與空白的方括號 —— [ __ ]（髒話遮罩）
+  // 這類不是標記，留著
+  const SOUND_TAG_RE = /\[[A-Za-z][A-Za-z ]*\]/g;
+
+  // 把每句在 >>（YouTube 自動字幕標的「換人說話」）處切成片段，時間依字元位置
+  // 線性內插（同段語速視為固定，跟 splitCueAtSentences 同一個假設）。
   //
-  // 後兩個條件不是保險，是自動字幕唯一的依靠：parseJson3 會把每段的 end 收斂到
-  // 下一段的 start，ASR 的停頓因此全部是 0（見「沒有停頓可用的時候」）。只看停頓
-  // 的話整部片會擠成一段 —— 而那正是「排版不對」最難看的那一種。
+  // >> 多半出現在句子中間（「…hands. >> Now, is there…」），只在句子邊界上看
+  // 的話一大半都會漏掉，所以非切開不可。句尾的 >> 後面沒有字時，換人的旗標要帶到
+  // 下一個有字的片段 —— 那可能已經是下一句了。
+  function transcriptPieces(cues) {
+    const pieces = [];
+    let pendingTurn = false;
+    cues.forEach((cue, ci) => {
+      const len = cue.text.length || 1;
+      const span = Math.max(0, cue.end - cue.start);
+      const at = (pos) => cue.start + (span * pos) / len;
+      const bounds = [];
+      const re = />>/g;
+      let m;
+      let from = 0;
+      while ((m = re.exec(cue.text))) {
+        bounds.push([from, m.index]);
+        from = m.index + 2;
+      }
+      bounds.push([from, cue.text.length]);
+      bounds.forEach(([a, b], k) => {
+        if (k > 0) pendingTurn = true;
+        const text = cue.text.slice(a, b).replace(SOUND_TAG_RE, ' ').replace(/\s+/g, ' ').trim();
+        if (!text) return;
+        pieces.push({ ci, text, turn: pendingTurn, start: at(a), end: at(b) });
+        pendingTurn = false;
+      });
+    });
+    return pieces;
+  }
+
+  // 分段。回傳 [{ start, pieces: [{text, backchannel}], cues: [ci…] }]，cues 是「從
+  // 這一段開始的那幾句」，譯文跟著它走（一句被 >> 切到兩段時，譯文放在它開頭那段）。
+  //
+  // 換段只看兩件事，都不花 token：
+  //   1. 換人說話（>>）一定換段 —— 訪談裡最自然的段落就是一人一段。例外是附和：
+  //      「…demonic. >> Yeah. >> really resent…」中間那句 Yeah. 不是新的一段，
+  //      而後面那個 >> 只是原本的人接著講，兩邊都不換
+  //   2. 其餘的換段（停頓、太長、句數太多）只在句尾做。原本這三條一到就切，
+  //      自動字幕的「句子」又是超過 12 秒／200 字就硬切的片段，於是一部 45 分鐘的
+  //      訪談有 35/144 段斷在半句上（「examine your belief systems ↵↵ and let go…」）
+  //      而且換段之後、到下一次換人之前要剩夠多的字。不然一個人講到最後一句時剛好
+  //      湊滿上限，那一句就會在換人前自己成一段（「No one is operating alone.」）
+  //
+  // 完全沒有標點的舊式自動字幕，第 2 條會讓段落長到硬上限才斷。所以先看這份字幕
+  // 有沒有標點：句尾不到兩成就當作沒有，每個片段結尾都視為可以換段的地方。
   function transcriptParagraphs(cues) {
+    const pieces = transcriptPieces(cues);
+    const punctuated = pieces.filter(p => isSentenceEnd(p.text)).length >= pieces.length * 0.2;
+    const words = (s) => s.split(' ').length;
+    // tail[i]：從第 i 個片段到下一次換人之前（不含）還有多少字
+    const tail = new Array(pieces.length + 1).fill(0);
+    for (let i = pieces.length - 1; i >= 0; i--) {
+      const next = pieces[i + 1];
+      tail[i] = pieces[i].text.length + 1 + (next && !next.turn ? tail[i + 1] : 0);
+    }
     const paras = [];
-    let cur = [];
+    const seen = new Set();
+    let cur = null;
     let chars = 0;
-    cues.forEach((cue, i) => {
-      cur.push(i);
-      chars += cue.text.length + 1;
-      const next = cues[i + 1];
-      const gap = next ? next.start - cue.end : Infinity;
-      if (!next || gap >= PARA_GAP_SEC || chars >= PARA_MAX_CHARS
-          || cur.length >= PARA_MAX_SENTS) {
+    let due = false;          // 上一個片段結束時已經「該換段」了
+    let afterBackchannel = false;
+    pieces.forEach((p, i) => {
+      const next = pieces[i + 1];
+      const backchannel = Boolean(p.turn && cur && next && next.turn
+        && words(p.text) <= BACKCHANNEL_WORDS);
+      const turnBreak = p.turn && !backchannel && !afterBackchannel;
+      if (!cur || turnBreak || due) {
+        cur = { start: p.start, pieces: [], cues: [] };
         paras.push(cur);
-        cur = [];
         chars = 0;
       }
+      cur.pieces.push({ text: p.text, backchannel });
+      if (!seen.has(p.ci)) { seen.add(p.ci); cur.cues.push(p.ci); }
+      chars += p.text.length + 1;
+      afterBackchannel = backchannel;
+
+      const gap = next ? next.start - p.end : Infinity;
+      const full = chars >= PARA_MAX_CHARS || cur.pieces.length >= PARA_MAX_SENTS;
+      const canEnd = !punctuated || isSentenceEnd(p.text);
+      // 孤句檢查只管「太長」這種人為的上限；真的停頓是說話者自己給的段落，照樣換。
+      // 下一個片段就是換人的話本來就會換段，不必看
+      const leavesOrphan = Boolean(next && !next.turn && tail[i + 1] < PARA_MIN_TAIL);
+      due = (canEnd && (gap >= PARA_GAP_SEC || (full && !leavesOrphan)))
+        || chars >= PARA_HARD_CHARS;
     });
     return paras;
+  }
+
+  // 段落的原文：附和放進括號，讀的人才看得出那不是同一個人在講話
+  function paragraphText(para) {
+    return para.pieces.map(p => (p.backchannel ? `(${p.text})` : p.text)).join(' ');
   }
 
   // trans 是與 cues 對齊的譯文陣列（沒翻的放 null）。刻意不在這裡查 transState ——
@@ -2026,14 +2106,14 @@
         + (done ? ` · 譯文 ${done} 句` : '')
         + ` · ${meta.date} 由 EchoLoop ${meta.version} 匯出`,
     ];
-    const body = paras.map((idx) => {
-      const lines = [`[${fmtTime(cues[idx[0]].start)}] ${idx.map(i => cues[i].text).join(' ')}`];
+    const body = paras.map((para) => {
+      const lines = [`[${fmtTime(para.start)}] ${paragraphText(para)}`];
       // 整段都沒翻就不加譯文列；翻了一半的那幾段要把缺口標出來 —— 悄悄少印
       // 一句，使用者會以為原文就只有這樣
-      if (idx.some(i => trans[i])) {
+      if (para.cues.some(i => trans[i])) {
         // 中文句子之間不留空白：「。 結果」那個空隙在中文排版裡是錯的，
         // 而（未翻譯）緊貼在前一句的句號後面讀起來正好
-        lines.push(`譯文：${idx.map(i => trans[i] || '（未翻譯）').join('')}`);
+        lines.push(`譯文：${para.cues.map(i => trans[i] || '（未翻譯）').join('')}`);
       }
       return lines.join('\n');
     });
@@ -2044,7 +2124,7 @@
   // 「可以直接貼進別處讀」的一份稿子 —— 這三樣在那裡都是要先手動刪掉的雜訊。
   // 分段仍然要：沒有段落的純文字是一整塊牆，比帶時間戳的版本更難讀。
   function transcriptPlainText(cues) {
-    const body = transcriptParagraphs(cues).map(idx => idx.map(i => cues[i].text).join(' '));
+    const body = transcriptParagraphs(cues).map(paragraphText);
     return `${body.join('\n\n')}\n`;
   }
 

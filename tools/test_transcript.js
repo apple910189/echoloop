@@ -26,13 +26,14 @@ function slice(fromAnchor, toAnchor) {
 
 const {
   transcriptParagraphs, transcriptText, transcriptPlainText, transcriptFilename,
-  PARA_GAP_SEC, PARA_MAX_CHARS, PARA_MAX_SENTS,
+  PARA_GAP_SEC, PARA_MAX_CHARS, PARA_MAX_SENTS, PARA_HARD_CHARS,
 } = new Function(`
   ${slice('function fmtTime(', 'function el(')}
+  ${slice('const ABBREV', '// 一段字幕中間就結束一句')}
   ${slice('const PARA_GAP_SEC', 'async function saveTextFile(')}
   return {
     transcriptParagraphs, transcriptText, transcriptPlainText, transcriptFilename,
-    PARA_GAP_SEC, PARA_MAX_CHARS, PARA_MAX_SENTS,
+    PARA_GAP_SEC, PARA_MAX_CHARS, PARA_MAX_SENTS, PARA_HARD_CHARS,
   };
 `)();
 
@@ -61,35 +62,161 @@ function chain(texts, secEach = 3, gap = 0) {
   });
 }
 
+// 一句約 50 字，接近口語一句的長度。太短的假句子（「word 1.」）會讓「換人前不留
+// 孤句」那條把整份字幕併成一段，測到的就不是真實情況
 function sentences(n, word = 'word') {
-  return Array.from({ length: n }, (_, i) => `${word} ${i + 1}.`);
+  return Array.from({ length: n }, (_, i) => `${word} ${i + 1} is about as long as a spoken sentence.`);
 }
 
 console.log('段落切分');
+const sizes = (paras) => paras.map(p => p.pieces.length);
+const texts = (paras) => paras.map(p => p.pieces.map(x => x.text).join(' '));
 {
   const cues = chain(['One.', 'Two.', 'Three.', 'Four.'], 3, 0);
   cues[1].end = cues[2].start - PARA_GAP_SEC - 0.4;   // 第 2 句之後有明顯停頓
   const paras = transcriptParagraphs(cues);
-  check('停頓處換段', paras.length === 2 && paras[0].length === 2, paras);
+  check('停頓處換段', paras.length === 2 && paras[0].pieces.length === 2, sizes(paras));
 }
 {
   // ASR：停頓全部是 0，只靠停頓的話會擠成一段。句數上限是這裡唯一的依靠。
   const paras = transcriptParagraphs(chain(sentences(13)));
   check('沒有停頓可用時靠句數上限換段',
-    paras.length === Math.ceil(13 / PARA_MAX_SENTS)
-    && paras.every(p => p.length <= PARA_MAX_SENTS), paras.map(p => p.length));
-}
-{
-  // 很長的句子：還沒到句數上限就該先被字元上限收掉
-  const long = 'x'.repeat(PARA_MAX_CHARS - 1);
-  const paras = transcriptParagraphs(chain([long, long, long]));
-  check('超長句子靠字元上限換段',
-    paras.length === 3 && paras.every(p => p.length === 1), paras);
+    // 13 句：6 句一段，最後剩 1 句不夠一段，併進前一段 → [6, 7]
+    JSON.stringify(sizes(paras)) === JSON.stringify([PARA_MAX_SENTS, 13 - PARA_MAX_SENTS]),
+    sizes(paras));
 }
 {
   check('沒有字幕時回空陣列', transcriptParagraphs([]).length === 0);
   const one = transcriptParagraphs(chain(['Only one.']));
-  check('只有一句時也成一段', one.length === 1 && one[0][0] === 0, one);
+  check('只有一句時也成一段', one.length === 1 && one[0].cues[0] === 0, one);
+}
+
+console.log('只在句尾換段');
+{
+  // 這正是使用者回報的那一種：自動字幕的「句子」是超過 12 秒就硬切的片段，
+  // 第 6 個片段結束在半句上。舊規則在這裡直接切，留下「…belief systems ↵↵ and let go…」
+  const cues = chain([...sentences(5), 'number five examine your belief systems',
+    'and let go of the fear-based ones.', ...sentences(5, 'tail')]);
+  const paras = transcriptParagraphs(cues);
+  check('句數到了、但片段停在半句時不換段',
+    texts(paras)[0].endsWith('and let go of the fear-based ones.'), texts(paras));
+  check('等到句尾就換', paras[1] && paras[1].pieces[0].text.startsWith('tail 1 '), texts(paras));
+}
+{
+  // 停頓也一樣：句子中間的換氣不是段落
+  const cues = chain(['We went', 'all the way home.', 'Then slept.'], 3, 0);
+  cues[0].end = cues[1].start - PARA_GAP_SEC - 0.4;
+  const paras = transcriptParagraphs(cues);
+  check('句子中間的長停頓不換段', paras.length === 1, texts(paras));
+}
+{
+  // 等不到句尾也不能一直長下去
+  const frag = 'and so on and so forth with no end in sight';
+  const cues = chain([...sentences(3), ...Array(40).fill(frag)]);
+  const paras = transcriptParagraphs(cues);
+  const longest = Math.max(...texts(paras).map(t => t.length));
+  check('一直等不到句尾時有硬上限', longest < PARA_HARD_CHARS + frag.length + 2, longest);
+}
+{
+  // 完全沒標點的舊式自動字幕：句尾規則會讓每段都長到硬上限，這種字幕要退回舊做法
+  const cues = chain(Array.from({ length: 13 }, (_, i) => `words without any punctuation ${i}`));
+  const paras = transcriptParagraphs(cues);
+  check('沒有標點的字幕照句數換段',
+    JSON.stringify(sizes(paras)) === JSON.stringify([PARA_MAX_SENTS, 13 - PARA_MAX_SENTS]),
+    sizes(paras));
+}
+{
+  // 超長句子：沒標點時每個片段結尾都能換段，字元上限照樣有效
+  const long = 'x'.repeat(PARA_MAX_CHARS - 1);
+  const paras = transcriptParagraphs(chain([long, long, long]));
+  check('超長片段靠字元上限換段',
+    paras.length === 3 && paras.every(p => p.pieces.length === 1), sizes(paras));
+}
+
+{
+  // 換人之前只剩一句：不要讓它自己成一段
+  const cues = chain([...sentences(6), 'No one is operating alone. >> Has there ever been a message?']);
+  const paras = transcriptParagraphs(cues);
+  check('換人前不留孤句', paras.length === 2
+    && texts(paras)[0].endsWith('No one is operating alone.'), texts(paras));
+}
+{
+  // 字幕最後剩一句也一樣
+  const paras = transcriptParagraphs(chain(sentences(7)));
+  check('結尾不留孤句', paras.length === 1, sizes(paras));
+}
+{
+  // 剩下的夠長就照樣換：孤句規則不能變成「永遠不換段」
+  const long = 'This sentence is long enough to stand on its own as a paragraph, clearly.';
+  const paras = transcriptParagraphs(chain([...sentences(6), long, long, long]));
+  check('剩下的夠長時照樣換段', paras.length === 2, sizes(paras));
+}
+
+console.log('換人說話（>>）');
+{
+  const cues = chain([
+    'It is all about timing. >> Now, is there a civilization',
+    'that will make contact first? >> First of all, I think the hybrids.',
+  ]);
+  const paras = transcriptParagraphs(cues);
+  check('句子中間的 >> 也會換段（一人一段）', paras.length === 3, texts(paras));
+  check('段落裡不留 >> 符號', !texts(paras).some(t => t.includes('>>')), texts(paras));
+  check('問句跨過句子邊界仍是同一段',
+    texts(paras)[1] === 'Now, is there a civilization that will make contact first?', texts(paras));
+}
+{
+  // >> 在句尾、後面沒字：換人的旗標要帶到下一句
+  const cues = chain(['That is the answer. >>', 'So what comes next?']);
+  const paras = transcriptParagraphs(cues);
+  check('句尾的 >> 讓下一句開新段', paras.length === 2, texts(paras));
+}
+{
+  // 附和：中間那句 Yeah. 不開新段，後面的 >> 是原本的人接著講，也不開
+  const cues = chain(['Maybe this is all demonic. >> Yeah. >> I really resent that idea.']);
+  const paras = transcriptParagraphs(cues);
+  check('夾在兩個 >> 之間的短附和不換段', paras.length === 1, texts(paras));
+  check('附和放進括號', transcriptPlainText(cues)
+    === 'Maybe this is all demonic. (Yeah.) I really resent that idea.\n', transcriptPlainText(cues));
+}
+{
+  // 短的回答不是附和：後面沒有緊接著另一個 >>，代表這個人會繼續講下去
+  const cues = chain(['Has anything changed? >> Not as far as I know.', 'Again, the timing varies.']);
+  const paras = transcriptParagraphs(cues);
+  check('短回答後面沒接 >> 時仍是新的一段', paras.length === 2
+    && texts(paras)[1] === 'Not as far as I know. Again, the timing varies.', texts(paras));
+}
+{
+  // 超過字數門檻就不算附和，即使後面緊接著 >>
+  const cues = chain(['Russia is ahead. >> So like China or Russia? >> Yeah, both.']);
+  const paras = transcriptParagraphs(cues);
+  check('四個字以上的插話自成一段', paras.length === 3, texts(paras));
+}
+{
+  // 換段點落在句子中間時，段首時間依字元位置內插 —— 不能沿用整句的開頭
+  const cues = [{ start: 10, end: 20, text: 'aaaaaaaaaaaaaaaaaaa. >> bbbbbbbbbbbbbbbbbb.' }];
+  const paras = transcriptParagraphs(cues);
+  check('換人那段的時間戳落在句子中間', paras.length === 2
+    && paras[1].start > 14 && paras[1].start < 16, paras.map(p => p.start));
+}
+
+console.log('音效標記');
+{
+  const cues = chain(['We are going to get [music] full disclosure.', '[Music]', 'Then [laughter] contact.']);
+  const text = transcriptPlainText(cues);
+  check('拿掉 [music]、[laughter]', !/\[/.test(text), text);
+  check('拿掉之後不留兩個空白', !/ {2}/.test(text), text);
+  // 只剩 [Music] 的那 3 秒沒有人說話，算停頓 —— 在那裡換段是對的
+  check('只剩標記的句子整句不見（那段音樂算停頓）',
+    text === 'We are going to get full disclosure.\n\nThen contact.\n', text);
+  const keep = transcriptPlainText(chain(['He said [ __ ] loudly.']));
+  check('[ __ ] 這類遮罩不是標記，保留', keep.includes('[ __ ]'), keep);
+}
+{
+  // 「>> [music] >>」：中間只有標記，換人的旗標照樣帶到下一段
+  const cues = chain(['Not in human hands. >> [music] >> Now, is there a specific one?']);
+  const paras = transcriptParagraphs(cues);
+  check('>> [music] >> 仍然換段', paras.length === 2
+    && texts(paras)[1] === 'Now, is there a specific one?', texts(paras));
 }
 
 console.log('整篇排版');
@@ -150,7 +277,7 @@ console.log('純文字稿');
   const cues = chain(sentences(13));
   const text = transcriptPlainText(cues);
   check('沒有時間戳', !/\[\d+:\d{2}\]/.test(text), text);
-  check('沒有標頭（第一行就是原文）', text.startsWith('word 1. word 2.'), text.slice(0, 40));
+  check('沒有標頭（第一行就是原文）', text.startsWith(sentences(1)[0]), text.slice(0, 60));
   check('沒有網址與字幕軌資訊', !text.includes('http') && !text.includes('字幕軌'), text);
   const paras = text.trimEnd().split('\n\n');
   check('分段與帶時間版完全相同', paras.length === transcriptParagraphs(cues).length,
