@@ -2138,6 +2138,17 @@
     return `${body.join('\n\n')}\n`;
   }
 
+  // 存出去／複製出去的稿子第一行是影片標題：貼到筆記或其他工具之後，一眼看得出
+  // 是哪一部。transcriptPlainText 本身維持「只有原文」，標題在這裡才加，下載與複製
+  // 都走這一支，兩邊才不會一個有標題一個沒有。標題裡的換行收成空白，第一行永遠只有一行
+  function titleLine(title) {
+    return String(title || '').replace(/\s+/g, ' ').trim();
+  }
+  function withTitle(title, text) {
+    const t = titleLine(title);
+    return t ? `${t}\n\n${text}` : text;
+  }
+
   // ---------- 依語意分段（下載其他語言） ----------
   //
   // 規則分段靠的是句號與 >>。人工中文字幕兩樣都沒有：整支片沒有一個句號，
@@ -2251,7 +2262,7 @@
   async function downloadPlainTranscript() {
     if (!state.cues.length) { toast('EchoLoop：字幕還沒載入，沒有可下載的內容'); return; }
     const how = await saveTextFile(transcriptFilename(videoTitle(), getVideoId(), '純文字'),
-      transcriptPlainText(state.cues), undefined, '純文字稿');
+      withTitle(videoTitle(), transcriptPlainText(state.cues)), undefined, '純文字稿');
     if (how === 'file') toast(`EchoLoop：已下載純文字稿（${state.cues.length} 句）`);
   }
 
@@ -2260,7 +2271,7 @@
   // 下載的才不會哪天分岔
   async function copyPlainTranscript() {
     if (!state.cues.length) { toast('EchoLoop：字幕還沒載入，沒有可複製的內容'); return; }
-    await copyText(transcriptPlainText(state.cues),
+    await copyText(withTitle(videoTitle(), transcriptPlainText(state.cues)),
       `EchoLoop：已複製英文字幕（${state.cues.length} 句）`);
   }
 
@@ -2325,7 +2336,7 @@
       });
       if (getVideoId() !== videoId) return;
       const body = got.breaks ? semanticParagraphText(units, got.breaks) : transcriptPlainText(cues);
-      const text = `${semanticCostLine(got.stats)}\n\n${body}`;
+      const text = withTitle(videoTitle(), `${semanticCostLine(got.stats)}\n\n${body}`);
       const how = await saveTextFile(transcriptFilename(videoTitle(), videoId, `${label}字幕`), text,
         undefined, `「${label}」字幕`);
       if (how !== 'file') return;

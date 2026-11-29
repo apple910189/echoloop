@@ -26,7 +26,7 @@ function slice(fromAnchor, toAnchor) {
 
 const {
   transcriptParagraphs, transcriptPlainText, transcriptFilename,
-  otherTrackOrder, joinPhrases, paragraphUnits, semanticParagraphText, acceptBreaks, semanticCostLine,
+  otherTrackOrder, joinPhrases, paragraphUnits, semanticParagraphText, acceptBreaks, semanticCostLine, withTitle,
   PARA_GAP_SEC, PARA_MAX_CHARS, PARA_MAX_SENTS, PARA_HARD_CHARS,
 } = new Function(`
   ${slice('function fmtTime(', 'function el(')}
@@ -35,7 +35,7 @@ const {
   ${slice('const PARA_GAP_SEC', 'async function saveTextFile(')}
   return {
     transcriptParagraphs, transcriptPlainText, transcriptFilename,
-    otherTrackOrder, joinPhrases, paragraphUnits, semanticParagraphText, acceptBreaks, semanticCostLine,
+    otherTrackOrder, joinPhrases, paragraphUnits, semanticParagraphText, acceptBreaks, semanticCostLine, withTitle,
     PARA_GAP_SEC, PARA_MAX_CHARS, PARA_MAX_SENTS, PARA_HARD_CHARS,
   };
 `)();
@@ -244,14 +244,25 @@ console.log('純文字稿');
   // 複製的內容必須跟下載的 .txt 一樣 —— 兩邊都要走 transcriptPlainText(state.cues)
   const body = (name) => src.slice(src.indexOf(`async function ${name}(`),
     src.indexOf('\n  }\n', src.indexOf(`async function ${name}(`)));
-  check('複製與下載用同一份內容',
-    body('copyPlainTranscript').includes('transcriptPlainText(state.cues)')
-    && body('downloadPlainTranscript').includes('transcriptPlainText(state.cues)'));
+  check('複製與下載用同一份內容（都帶標題）',
+    body('copyPlainTranscript').includes('withTitle(videoTitle(), transcriptPlainText(state.cues))')
+    && body('downloadPlainTranscript').includes('withTitle(videoTitle(), transcriptPlainText(state.cues))'));
+  check('其他語言的檔案也是標題在第一行、花費第二行',
+    body('downloadOtherTrack').includes('withTitle(videoTitle(), `${semanticCostLine(got.stats)}'));
   check('按鈕文字是「下載英文字幕 txt」與「複製英文字幕」',
     src.includes("'下載英文字幕 txt'") && src.includes("'複製英文字幕'") && !src.includes("'下載純文字'") && !src.includes("'複製純文字'"));
   check('「下載全文」整條拿掉了（按鈕、函式、帶時間戳的排版）',
     !src.includes('el-dl-text') && !src.includes('function transcriptText(')
     && !src.includes('downloadTranscript('));
+}
+
+console.log('標題在第一行');
+{
+  check('標題、空一行、再接稿子', withTitle('My Talk', 'Hello.\n') === 'My Talk\n\nHello.\n',
+    withTitle('My Talk', 'Hello.\n'));
+  check('標題裡的換行與多餘空白收成一個空白',
+    withTitle('  A\nB   C ', 'x\n').split('\n')[0] === 'A B C', withTitle('  A\nB   C ', 'x\n'));
+  check('沒有標題就不多一行空白', withTitle('', 'x\n') === 'x\n' && withTitle(null, 'x\n') === 'x\n');
 }
 
 console.log('檔名');
@@ -368,8 +379,8 @@ console.log('檔案開頭的花費');
   const half = semanticCostLine({ model: 'claude-haiku-4-5', requests: 1, inTok: 7000, outTok: 40, usd: 0.0072, error: 'API 呼叫失敗' });
   check('送了一批才失敗：已經付掉的錢照樣報出來',
     half.includes('未依語意分段') && half.includes('已花掉 1 次請求') && half.includes('US$0.0072'), half);
-  check('下載的檔案開頭就是這一行',
-    src.includes('const text = `${semanticCostLine(got.stats)}\\n\\n${body}`;'));
+  check('下載的檔案標題之後就是這一行',
+    src.includes('const text = withTitle(videoTitle(), `${semanticCostLine(got.stats)}\\n\\n${body}`);'));
 }
 
 console.log('其他語言的選單順序');
