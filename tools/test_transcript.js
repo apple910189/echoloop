@@ -246,9 +246,13 @@ console.log('純文字稿');
     src.indexOf('\n  }\n', src.indexOf(`async function ${name}(`)));
   check('複製與下載用同一份內容（都帶標題）',
     body('copyPlainTranscript').includes('withTitle(videoTitle(), transcriptPlainText(got.cues))')
-    && body('downloadPlainTranscript').includes('withTitle(videoTitle(), transcriptPlainText(got.cues))')
-    && body('copyPlainTranscript').includes('await englishTranscript()')
-    && body('downloadPlainTranscript').includes('await englishTranscript()'));
+    && body('downloadPlainTranscript').includes('withTitle(videoTitle(), transcriptPlainText(got.cues))'));
+  // 來源跟著字幕欄的下拉選單走：使用者換選單，兩顆鈕就換一條
+  check('下載與複製的來源是字幕欄目前那一條',
+    body('copyPlainTranscript').includes('currentTranscript()')
+    && body('downloadPlainTranscript').includes('currentTranscript()')
+    && src.includes('return state.cues.length ? { cues: state.cues, track: state.tracks[state.trackIndex] } : null;')
+    && !src.includes('englishTranscript('));
   check('其他語言的檔案也是標題在第一行、花費第二行',
     body('downloadOtherTrack').includes('withTitle(videoTitle(), `${semanticCostLine(got.stats)}'));
   check('按鈕文字是「下載英文字幕 txt」與「複製英文字幕」',
@@ -258,19 +262,31 @@ console.log('純文字稿');
     && !src.includes('downloadTranscript('));
 }
 
-console.log('英文字幕用哪一條');
+console.log('字幕欄預設選哪一條英文');
 {
-  const T = (languageCode, kind, name) => ({ languageCode, kind, name: { simpleText: name || languageCode } });
-  // 使用者回報的情況：CC 列表第一條是自動產生的英文，上傳的英文在後面
-  check('上傳的英文勝過排在前面的自動英文',
+  const T = (languageCode, kind, variant, name) => ({
+    languageCode, kind, name: { simpleText: name || languageCode },
+    baseUrl: `/api/timedtext?v=x&lang=${languageCode}${kind ? `&kind=${kind}` : ''}${variant ? `&name=${variant}` : ''}`,
+    vssId: `${kind === 'asr' ? 'a' : ''}.${languageCode}${variant ? `.${variant}` : ''}`,
+  });
+  // 使用者實測的影片（W8PFsnt53S0）：自動、CC1、DTVCC1。CC1 是電視台的隱藏字幕，
+  // 算「其他英文」，要排在自動產生的後面
+  check('實例：自動產生勝過 English - CC1 / DTVCC1',
+    englishTrackIndex([T('en', 'asr'), T('en', '', 'CC1'), T('en', '', 'DTVCC1')]) === 0);
+  check('順序換過來也一樣',
+    englishTrackIndex([T('en', '', 'CC1'), T('en', 'asr')]) === 1);
+  check('沒命名的上傳英文勝過排在前面的自動英文',
     englishTrackIndex([T('en', 'asr'), T('zh-TW'), T('en')]) === 2);
-  check('en-GB 這類也算英文',
+  check('沒命名的上傳英文也勝過 CC1',
+    englishTrackIndex([T('en', '', 'CC1'), T('en')]) === 1);
+  check('en-GB 這類沒命名的也算上傳英文',
     englishTrackIndex([T('en', 'asr'), T('en-GB')]) === 1);
-  check('沒有上傳的就用自動產生的',
-    englishTrackIndex([T('zh-TW'), T('en', 'asr')]) === 1);
-  check('名稱寫 English 但語言碼不是 en 的排最後',
-    englishTrackIndex([T('a.en', '', 'English - Fan'), T('en', 'asr')]) === 1
-    && englishTrackIndex([T('zh-TW'), T('a.en', '', 'English - Fan')]) === 1);
+  check('網址上沒有 name 時看 vssId 的第三段',
+    englishTrackIndex([{ languageCode: 'en', vssId: '.en.CC1' }, { languageCode: 'en', kind: 'asr', vssId: 'a.en' }]) === 1);
+  check('只有 CC1 這類變體時還是選它（比沒英文好）',
+    englishTrackIndex([T('zh-TW'), T('en', '', 'CC1')]) === 1);
+  check('名稱寫 English 但語言碼不是 en 的，排在自動產生後面',
+    englishTrackIndex([T('a.en', '', '', 'English - Fan'), T('en', 'asr')]) === 1);
   check('enm（中古英文）之類不算', englishTrackIndex([T('enm')]) === -1);
   check('沒有英文回 -1', englishTrackIndex([T('zh-TW'), T('ja')]) === -1 && englishTrackIndex([]) === -1);
   check('同一級照 YouTube 的順序', englishTrackIndex([T('en-US'), T('en')]) === 0);
@@ -282,7 +298,7 @@ console.log('英文字幕用哪一條');
     src.includes('capturedCache.key === trackKey(track)')
     && src.includes('pendingCapture.key === key')
     && !src.includes('capturedCache.lang') && !src.includes('pendingCapture.lang'));
-  check('預設軌跟下載用同一個順序', src.includes('let idx = englishTrackIndex(state.tracks);'));
+  check('字幕欄預設軌用 englishTrackIndex', src.includes('let idx = englishTrackIndex(state.tracks);'));
   // 真實資料（W8PFsnt53S0）：三條都是 lang=en，只有 kind 與 name 分得開
   const keyFn = new Function('location', `
     ${src.slice(src.indexOf('  function timedtextKey('), src.indexOf('  function installNetworkHooks('))}

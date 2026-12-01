@@ -2265,14 +2265,27 @@
       .sort((a, b) => rank(tracks[a]) - rank(tracks[b]) || a - b);
   }
 
-  // 「英文字幕」用哪一條：上傳的英文 > 自動產生的英文 > 其他英文（名稱寫著
-  // English／英文、但語言碼不是 en 的）。同一級照 YouTube 給的順序。沒有英文回 -1。
-  // 不跟著字幕欄走：按鈕寫的是「英文字幕」，字幕欄切到中文時按下去也該是英文
+  // 字幕欄預設選哪一條英文：上傳的英文 > 自動產生的英文 > 其他英文。同一級照
+  // YouTube 給的順序；沒有英文回 -1。
+  //
+  // 「上傳的英文」是沒有另外命名的那條（「English」「English (United Kingdom)」）。
+  // 帶名字的變體 —— 實例 W8PFsnt53S0 的「English - CC1」「English - DTVCC1」，是電視
+  // 台的隱藏字幕，全大寫、斷句跟著廣播走 —— 算「其他英文」，排在自動產生的後面。
+  // 名字看 timedtext 網址的 name= 參數（vssId 的第三段是同一個東西，拿來當備援）
+  function trackVariantName(t) {
+    try {
+      const n = new URL(t.baseUrl, 'https://www.youtube.com').searchParams.get('name');
+      if (n) return n;
+    } catch (e) { /* 用 vssId */ }
+    const m = /^\.[^.]+\.(.+)$/.exec(String(t.vssId || ''));
+    return m ? m[1] : '';
+  }
   function englishTrackIndex(tracks) {
     const rank = (t) => {
       const isEn = /^en(-|$)/i.test(String(t.languageCode || ''));
-      if (isEn && t.kind !== 'asr') return 0;
-      if (isEn) return 1;
+      if (isEn && t.kind !== 'asr' && !trackVariantName(t)) return 0;
+      if (isEn && t.kind === 'asr') return 1;
+      if (isEn) return 2;
       const name = t.name?.simpleText || t.name?.runs?.map(r => r.text).join('') || '';
       if (/english|英文|英語/i.test(name)) return 2;
       return 3;
@@ -2318,29 +2331,14 @@
     }
   }
 
-  // 「下載／複製英文字幕」要的那一份：englishTrackIndex 選出來的軌。剛好是字幕欄
-  // 那條就直接用已載入的，不再抓一次；沒有任何英文軌就退回字幕欄那條
-  async function englishTranscript() {
-    const idx = englishTrackIndex(state.tracks);
-    const cur = state.trackIndex;
-    if (idx === -1 || idx === cur) {
-      return state.cues.length ? { cues: state.cues, track: state.tracks[cur] } : null;
-    }
-    if (otherTrackBusy || pendingCapture) throw new Error('還有字幕在載入，稍等一下再試');
-    otherTrackBusy = true;
-    try {
-      const videoId = getVideoId();
-      const cues = await fetchTrackCues(state.tracks[idx]);
-      if (getVideoId() !== videoId) throw new Error('抓的時候換了影片');
-      return cues.length ? { cues, track: state.tracks[idx] } : null;
-    } finally {
-      otherTrackBusy = false;
-    }
+  // 下載與複製的來源就是字幕欄下拉選單當下那一條（state.cues）：預設已經照
+  // englishTrackIndex 選好，使用者想換就直接換選單，兩顆鈕跟著走
+  function currentTranscript() {
+    return state.cues.length ? { cues: state.cues, track: state.tracks[state.trackIndex] } : null;
   }
 
   async function downloadPlainTranscript() {
-    let got;
-    try { got = await englishTranscript(); } catch (e) { toast(`EchoLoop：${e.message}`); return; }
+    const got = currentTranscript();
     if (!got) { toast('EchoLoop：字幕還沒載入，沒有可下載的內容'); return; }
     const how = await saveTextFile(transcriptFilename(videoTitle(), getVideoId(), '純文字'),
       withTitle(videoTitle(), transcriptPlainText(got.cues)), undefined, '純文字稿');
@@ -2353,8 +2351,7 @@
   // 要貼到別處時省掉「存檔、打開、全選、複製」四步。兩邊共用一個函式，複製的跟
   // 下載的才不會哪天分岔
   async function copyPlainTranscript() {
-    let got;
-    try { got = await englishTranscript(); } catch (e) { toast(`EchoLoop：${e.message}`); return; }
+    const got = currentTranscript();
     if (!got) { toast('EchoLoop：字幕還沒載入，沒有可複製的內容'); return; }
     await copyText(withTitle(videoTitle(), transcriptPlainText(got.cues)),
       `EchoLoop：已複製英文字幕（${got.track ? trackLabel(got.track) : ''}，${got.cues.length} 句）`);
@@ -2461,15 +2458,15 @@
   function updateDownloadBtn() {
     const plainBtn = document.getElementById('el-dl-plain');
     if (plainBtn) {
-      plainBtn.disabled = !state.cues.length && englishTrackIndex(state.tracks) === -1;
+      plainBtn.disabled = !state.cues.length;
       plainBtn.title = plainBtn.disabled ? '字幕載入後才能下載'
-        : '只有原文段落：不帶時間、標頭與譯文，存成 .txt';
+        : '字幕欄目前這一條的原文段落：不帶時間與譯文，存成 .txt';
     }
     const copyBtn = document.getElementById('el-copy-plain');
     if (copyBtn) {
-      copyBtn.disabled = !state.cues.length && englishTrackIndex(state.tracks) === -1;
+      copyBtn.disabled = !state.cues.length;
       copyBtn.title = copyBtn.disabled ? '字幕載入後才能複製'
-        : '跟下載的 .txt 同一份內容，直接複製到剪貼簿';
+        : '字幕欄目前這一條，跟下載的 .txt 同一份內容，直接複製到剪貼簿';
     }
   }
 
