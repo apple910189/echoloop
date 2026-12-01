@@ -904,6 +904,18 @@ You can look up a word, but you cannot look up a sound you did not hear. So I ch
 `transcriptPlainText` 本身仍然只有原文，標題由 `withTitle` 在外面加，下載與複製都走它，
 才不會一個有標題一個沒有；標題裡的換行收成空白，第一行永遠只有一行。
 
+**英文字幕用哪一條（2026-12-01）**：「下載英文字幕 txt」與「複製英文字幕」不跟著字幕欄走，
+固定用 `englishTrackIndex` 選：上傳的英文（`en`、`en-GB`…，非 asr）> 自動產生的英文 > 名稱寫
+English／英文但語言碼不是 en 的；同一級照 YouTube 的順序。選到的剛好是字幕欄那條就用已
+載入的，不是就另外抓（先直接抓、被擋走播放器擷取，抓完切回字幕欄那一軌）。字幕欄的預設軌
+也用同一個函式。
+
+這個需求背後其實是個 bug：使用者回報「好像都用 CC 列表第一條」。實例 W8PFsnt53S0 有三條
+英文 —— 自動產生、CC1、DTVCC1 —— **全是 `lang=en`**，差別只在 timedtext 網址上的
+`kind=asr` 與 `name=`。攔截快取與播放器擷取原本只比 lang，播放器開著自動字幕時攔到的那份
+就被當成 CC1 的內容，而側欄上的軌名照樣寫 CC1。現在字幕軌的身分是 `lang|kind|name`，兩邊都
+從網址參數算（`timedtextKey`／`trackKey`）。vssId 比較直覺，但播放器發的請求上沒有它。
+
 #### 分段改看句尾與換人說話（2026-11-28）
 
 原本的分段只看長度（≥ 420 字或滿 6 句就切），拿一部 45 分鐘的訪談下載下來一看：
