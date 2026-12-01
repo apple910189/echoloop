@@ -1025,7 +1025,22 @@
   // 路線二：攔截播放器自己發出的 timedtext 請求（它帶合法 token），
   // 並用播放器 API 觸發它去抓指定字幕軌。
   let pendingCapture = null;   // {videoId, resolve, reject, timer, restore}
-  let capturedCache = null;    // {videoId, lang, cues} 最近一次攔截到的字幕
+  let capturedCache = null;    // {videoId, key, cues} 最近一次攔截到的字幕
+
+  // 一條字幕軌的身分是「語言＋kind＋name」，不能只看語言。實例（W8PFsnt53S0）：
+  // 自動產生、CC1、DTVCC1 三條全是 lang=en，差別只在網址上的 kind=asr 與 name=。
+  // 只比語言的話，播放器開著自動字幕時攔到的那份會被當成上傳的那條，側欄與下載的
+  // 就變成自動字幕，而且看不出來。兩邊都從 timedtext 網址的參數算，才比得起來
+  function timedtextKey(params) {
+    return `${params.get('lang') || ''}|${params.get('kind') === 'asr' ? 'asr' : ''}|${params.get('name') || ''}`;
+  }
+  function trackKey(track) {
+    try {
+      return timedtextKey(new URL(track.baseUrl, location.origin).searchParams);
+    } catch (e) {
+      return `${track.languageCode || ''}|${track.kind === 'asr' ? 'asr' : ''}|`;
+    }
+  }
 
   function installNetworkHooks() {
     const origFetch = window.fetch;
@@ -1064,18 +1079,21 @@
     const cues = parseJson3(data);
     if (!cues.length) return;
     const videoId = params.get('v');
-    capturedCache = { videoId, lang: params.get('lang'), cues };
+    const key = timedtextKey(params);
+    capturedCache = { videoId, key, cues };
 
     // 語言也要對上：卸載再載入字幕模組時，播放器可能先把原本那一軌再抓一次，
     // 先到的那份不是我們要的。下載其他語言時這一步錯了，存出來的會是英文
+    const current = state.tracks[state.trackIndex];
     if (pendingCapture && pendingCapture.videoId === videoId
-        && (!pendingCapture.lang || pendingCapture.lang === params.get('lang'))) {
+        && (!pendingCapture.key || pendingCapture.key === key)) {
       clearTimeout(pendingCapture.timer);
       const pc = pendingCapture;
       pendingCapture = null;
       if (pc.restore) pc.restore();
       pc.resolve(cues);
-    } else if (state.workOpen && !state.cues.length && videoId === getVideoId()) {
+    } else if (state.workOpen && !state.cues.length && videoId === getVideoId()
+        && (!current || trackKey(current) === key)) {
       // 使用者自己開了 CC → 順手把側欄補起來
       state.cues = cues;
       renderCueList();
@@ -1100,7 +1118,7 @@
       const wasOn = typeof player.isSubtitlesOn === 'function' ? player.isSubtitlesOn() : true;
       pendingCapture = {
         videoId: getVideoId(),
-        lang: track.languageCode,
+        key: trackKey(track),
         resolve,
         reject,
         restore: () => {
@@ -1132,7 +1150,16 @@
     });
   }
 
-  function playerTrackOption(track) {
+  // 同語言有好幾條時（CC1／DTVCC1），只給 languageCode 播放器會自己挑一條。先到它
+  // 自己的軌道清單裡用 vss_id 找到那一條原物件交回去；找不到才退回只給語言。挑錯
+  // 的話 handleTimedtext 的 key 比對不會收，結果是逾時報錯，不是默默拿錯一條
+  function playerTrackOption(track, player = document.getElementById('movie_player')) {
+    try {
+      const list = player && typeof player.getOption === 'function'
+        ? player.getOption('captions', 'tracklist') : null;
+      const hit = Array.isArray(list) && track.vssId && list.find(t => t && t.vss_id === track.vssId);
+      if (hit) return hit;
+    } catch (e) { /* 退回只給語言 */ }
     return track.kind === 'asr'
       ? { languageCode: track.languageCode, kind: 'asr' }
       : { languageCode: track.languageCode };
@@ -1151,7 +1178,7 @@
     }
 
     // 先看攔截快取（同影片同語言），再試直接抓，最後走播放器擷取
-    if (capturedCache && capturedCache.videoId === getVideoId() && capturedCache.lang === track.languageCode) {
+    if (capturedCache && capturedCache.videoId === getVideoId() && capturedCache.key === trackKey(track)) {
       state.cues = capturedCache.cues;
       renderCueList();
       loadTranslations();

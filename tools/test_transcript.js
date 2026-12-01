@@ -256,6 +256,29 @@ console.log('純文字稿');
     && !src.includes('downloadTranscript('));
 }
 
+// 自動英文與上傳英文都是 lang=en，攔截快取只比語言就會拿錯一條
+{
+  check('攔截快取與播放器擷取用「語言＋kind」比對，不只比語言',
+    src.includes('capturedCache.key === trackKey(track)')
+    && src.includes('pendingCapture.key === key')
+    && !src.includes('capturedCache.lang') && !src.includes('pendingCapture.lang'));
+  // 真實資料（W8PFsnt53S0）：三條都是 lang=en，只有 kind 與 name 分得開
+  const keyFn = new Function('location', `
+    ${src.slice(src.indexOf('  function timedtextKey('), src.indexOf('  function installNetworkHooks('))}
+    return { timedtextKey, trackKey };`)({ origin: 'https://www.youtube.com' });
+  const base = '/api/timedtext?v=W8PFsnt53S0&lang=en';
+  const tracks = [
+    { languageCode: 'en', kind: 'asr', baseUrl: `${base}&kind=asr` },
+    { languageCode: 'en', baseUrl: `${base}&name=CC1` },
+    { languageCode: 'en', baseUrl: `${base}&name=DTVCC1` },
+  ];
+  const keys = tracks.map(keyFn.trackKey);
+  check('自動、CC1、DTVCC1 三條的 key 都不同', new Set(keys).size === 3, keys);
+  const played = new URL(`${base}&name=CC1&fmt=json3&pot=xyz`, 'https://www.youtube.com').searchParams;
+  check('播放器自己發的請求（多了 fmt、pot）對得回 CC1',
+    keyFn.timedtextKey(played) === keys[1], [keyFn.timedtextKey(played), keys[1]]);
+}
+
 console.log('標題在第一行');
 {
   check('標題、空一行、再接稿子', withTitle('My Talk', 'Hello.\n') === 'My Talk\n\nHello.\n',
