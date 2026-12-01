@@ -774,9 +774,8 @@
   function loadTracks() {
     const pr = getPlayerResponse();
     state.tracks = pr?.captions?.playerCaptionsTracklistRenderer?.captionTracks || [];
-    // 預設軌：非自動英文 > 自動英文 > 第一軌
-    let idx = state.tracks.findIndex(t => t.languageCode?.startsWith('en') && t.kind !== 'asr');
-    if (idx === -1) idx = state.tracks.findIndex(t => t.languageCode?.startsWith('en'));
+    // 預設軌跟「下載／複製英文字幕」用同一個順序（englishTrackIndex），沒有英文才用第一軌
+    let idx = englishTrackIndex(state.tracks);
     if (idx === -1 && state.tracks.length > 0) idx = 0;
     state.trackIndex = idx;
   }
@@ -2266,6 +2265,26 @@
       .sort((a, b) => rank(tracks[a]) - rank(tracks[b]) || a - b);
   }
 
+  // 「英文字幕」用哪一條：上傳的英文 > 自動產生的英文 > 其他英文（名稱寫著
+  // English／英文、但語言碼不是 en 的）。同一級照 YouTube 給的順序。沒有英文回 -1。
+  // 不跟著字幕欄走：按鈕寫的是「英文字幕」，字幕欄切到中文時按下去也該是英文
+  function englishTrackIndex(tracks) {
+    const rank = (t) => {
+      const isEn = /^en(-|$)/i.test(String(t.languageCode || ''));
+      if (isEn && t.kind !== 'asr') return 0;
+      if (isEn) return 1;
+      const name = t.name?.simpleText || t.name?.runs?.map(r => r.text).join('') || '';
+      if (/english|英文|英語/i.test(name)) return 2;
+      return 3;
+    };
+    let best = -1;
+    tracks.forEach((t, i) => {
+      const r = rank(t);
+      if (r < 3 && (best === -1 || r < rank(tracks[best]))) best = i;
+    });
+    return best;
+  }
+
   // 存檔這一步桌面與手機不一樣：iOS app 的 WKWebView 沒有接 WKDownloadDelegate，
   // <a download> 在那裡不會存檔也不會報錯（點了就是沒反應）。所以手機版改成複製
   // 到剪貼簿，按鈕文字也跟著換 —— 沉默的失敗比做不到更糟。
@@ -2286,20 +2305,59 @@
     return 'file';
   }
 
+  // 抓一條不是字幕欄正在用的軌：先直接抓，被擋就走播放器擷取，抓完把播放器切回
+  // 字幕欄那一軌
+  async function fetchTrackCues(track) {
+    if (capturedCache && capturedCache.videoId === getVideoId() && capturedCache.key === trackKey(track)) {
+      return capturedCache.cues;
+    }
+    try {
+      return await fetchDirect(track);
+    } catch (e) {
+      return await captureViaPlayer(track, state.tracks[state.trackIndex] || null);
+    }
+  }
+
+  // 「下載／複製英文字幕」要的那一份：englishTrackIndex 選出來的軌。剛好是字幕欄
+  // 那條就直接用已載入的，不再抓一次；沒有任何英文軌就退回字幕欄那條
+  async function englishTranscript() {
+    const idx = englishTrackIndex(state.tracks);
+    const cur = state.trackIndex;
+    if (idx === -1 || idx === cur) {
+      return state.cues.length ? { cues: state.cues, track: state.tracks[cur] } : null;
+    }
+    if (otherTrackBusy || pendingCapture) throw new Error('還有字幕在載入，稍等一下再試');
+    otherTrackBusy = true;
+    try {
+      const videoId = getVideoId();
+      const cues = await fetchTrackCues(state.tracks[idx]);
+      if (getVideoId() !== videoId) throw new Error('抓的時候換了影片');
+      return cues.length ? { cues, track: state.tracks[idx] } : null;
+    } finally {
+      otherTrackBusy = false;
+    }
+  }
+
   async function downloadPlainTranscript() {
-    if (!state.cues.length) { toast('EchoLoop：字幕還沒載入，沒有可下載的內容'); return; }
+    let got;
+    try { got = await englishTranscript(); } catch (e) { toast(`EchoLoop：${e.message}`); return; }
+    if (!got) { toast('EchoLoop：字幕還沒載入，沒有可下載的內容'); return; }
     const how = await saveTextFile(transcriptFilename(videoTitle(), getVideoId(), '純文字'),
-      withTitle(videoTitle(), transcriptPlainText(state.cues)), undefined, '純文字稿');
-    if (how === 'file') toast(`EchoLoop：已下載純文字稿（${state.cues.length} 句）`);
+      withTitle(videoTitle(), transcriptPlainText(got.cues)), undefined, '純文字稿');
+    if (how === 'file') {
+      toast(`EchoLoop：已下載純文字稿（${got.track ? trackLabel(got.track) : ''}，${got.cues.length} 句）`);
+    }
   }
 
   // 跟下載的 .txt 是同一份內容（同一個 transcriptPlainText），只是直接進剪貼簿，
   // 要貼到別處時省掉「存檔、打開、全選、複製」四步。兩邊共用一個函式，複製的跟
   // 下載的才不會哪天分岔
   async function copyPlainTranscript() {
-    if (!state.cues.length) { toast('EchoLoop：字幕還沒載入，沒有可複製的內容'); return; }
-    await copyText(withTitle(videoTitle(), transcriptPlainText(state.cues)),
-      `EchoLoop：已複製英文字幕（${state.cues.length} 句）`);
+    let got;
+    try { got = await englishTranscript(); } catch (e) { toast(`EchoLoop：${e.message}`); return; }
+    if (!got) { toast('EchoLoop：字幕還沒載入，沒有可複製的內容'); return; }
+    await copyText(withTitle(videoTitle(), transcriptPlainText(got.cues)),
+      `EchoLoop：已複製英文字幕（${got.track ? trackLabel(got.track) : ''}，${got.cues.length} 句）`);
   }
 
   // 回傳 { breaks, stats }，或 { error, stats } 說明為什麼沒辦法（呼叫端改用規則
@@ -2348,12 +2406,7 @@
     const videoId = getVideoId();
     setOtherTrackStatus(`「${label}」抓取中…`);
     try {
-      let cues;
-      try {
-        cues = await fetchDirect(track);
-      } catch (e) {
-        cues = await captureViaPlayer(track, state.tracks[state.trackIndex] || null);
-      }
+      const cues = await fetchTrackCues(track);
       if (getVideoId() !== videoId) return;   // 抓的時候換了影片，存出去會掛錯標題
       if (!cues.length) { toast(`EchoLoop：「${label}」這一軌沒有內容`); return; }
       const units = paragraphUnits(cues);
@@ -2408,13 +2461,13 @@
   function updateDownloadBtn() {
     const plainBtn = document.getElementById('el-dl-plain');
     if (plainBtn) {
-      plainBtn.disabled = !state.cues.length;
+      plainBtn.disabled = !state.cues.length && englishTrackIndex(state.tracks) === -1;
       plainBtn.title = plainBtn.disabled ? '字幕載入後才能下載'
         : '只有原文段落：不帶時間、標頭與譯文，存成 .txt';
     }
     const copyBtn = document.getElementById('el-copy-plain');
     if (copyBtn) {
-      copyBtn.disabled = !state.cues.length;
+      copyBtn.disabled = !state.cues.length && englishTrackIndex(state.tracks) === -1;
       copyBtn.title = copyBtn.disabled ? '字幕載入後才能複製'
         : '跟下載的 .txt 同一份內容，直接複製到剪貼簿';
     }

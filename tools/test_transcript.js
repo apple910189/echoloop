@@ -26,7 +26,7 @@ function slice(fromAnchor, toAnchor) {
 
 const {
   transcriptParagraphs, transcriptPlainText, transcriptFilename,
-  otherTrackOrder, joinPhrases, paragraphUnits, semanticParagraphText, acceptBreaks, semanticCostLine, withTitle,
+  otherTrackOrder, joinPhrases, paragraphUnits, semanticParagraphText, acceptBreaks, semanticCostLine, withTitle, englishTrackIndex,
   PARA_GAP_SEC, PARA_MAX_CHARS, PARA_MAX_SENTS, PARA_HARD_CHARS,
 } = new Function(`
   ${slice('function fmtTime(', 'function el(')}
@@ -35,7 +35,7 @@ const {
   ${slice('const PARA_GAP_SEC', 'async function saveTextFile(')}
   return {
     transcriptParagraphs, transcriptPlainText, transcriptFilename,
-    otherTrackOrder, joinPhrases, paragraphUnits, semanticParagraphText, acceptBreaks, semanticCostLine, withTitle,
+    otherTrackOrder, joinPhrases, paragraphUnits, semanticParagraphText, acceptBreaks, semanticCostLine, withTitle, englishTrackIndex,
     PARA_GAP_SEC, PARA_MAX_CHARS, PARA_MAX_SENTS, PARA_HARD_CHARS,
   };
 `)();
@@ -245,8 +245,10 @@ console.log('純文字稿');
   const body = (name) => src.slice(src.indexOf(`async function ${name}(`),
     src.indexOf('\n  }\n', src.indexOf(`async function ${name}(`)));
   check('複製與下載用同一份內容（都帶標題）',
-    body('copyPlainTranscript').includes('withTitle(videoTitle(), transcriptPlainText(state.cues))')
-    && body('downloadPlainTranscript').includes('withTitle(videoTitle(), transcriptPlainText(state.cues))'));
+    body('copyPlainTranscript').includes('withTitle(videoTitle(), transcriptPlainText(got.cues))')
+    && body('downloadPlainTranscript').includes('withTitle(videoTitle(), transcriptPlainText(got.cues))')
+    && body('copyPlainTranscript').includes('await englishTranscript()')
+    && body('downloadPlainTranscript').includes('await englishTranscript()'));
   check('其他語言的檔案也是標題在第一行、花費第二行',
     body('downloadOtherTrack').includes('withTitle(videoTitle(), `${semanticCostLine(got.stats)}'));
   check('按鈕文字是「下載英文字幕 txt」與「複製英文字幕」',
@@ -256,12 +258,31 @@ console.log('純文字稿');
     && !src.includes('downloadTranscript('));
 }
 
+console.log('英文字幕用哪一條');
+{
+  const T = (languageCode, kind, name) => ({ languageCode, kind, name: { simpleText: name || languageCode } });
+  // 使用者回報的情況：CC 列表第一條是自動產生的英文，上傳的英文在後面
+  check('上傳的英文勝過排在前面的自動英文',
+    englishTrackIndex([T('en', 'asr'), T('zh-TW'), T('en')]) === 2);
+  check('en-GB 這類也算英文',
+    englishTrackIndex([T('en', 'asr'), T('en-GB')]) === 1);
+  check('沒有上傳的就用自動產生的',
+    englishTrackIndex([T('zh-TW'), T('en', 'asr')]) === 1);
+  check('名稱寫 English 但語言碼不是 en 的排最後',
+    englishTrackIndex([T('a.en', '', 'English - Fan'), T('en', 'asr')]) === 1
+    && englishTrackIndex([T('zh-TW'), T('a.en', '', 'English - Fan')]) === 1);
+  check('enm（中古英文）之類不算', englishTrackIndex([T('enm')]) === -1);
+  check('沒有英文回 -1', englishTrackIndex([T('zh-TW'), T('ja')]) === -1 && englishTrackIndex([]) === -1);
+  check('同一級照 YouTube 的順序', englishTrackIndex([T('en-US'), T('en')]) === 0);
+}
+
 // 自動英文與上傳英文都是 lang=en，攔截快取只比語言就會拿錯一條
 {
   check('攔截快取與播放器擷取用「語言＋kind」比對，不只比語言',
     src.includes('capturedCache.key === trackKey(track)')
     && src.includes('pendingCapture.key === key')
     && !src.includes('capturedCache.lang') && !src.includes('pendingCapture.lang'));
+  check('預設軌跟下載用同一個順序', src.includes('let idx = englishTrackIndex(state.tracks);'));
   // 真實資料（W8PFsnt53S0）：三條都是 lang=en，只有 kind 與 name 分得開
   const keyFn = new Function('location', `
     ${src.slice(src.indexOf('  function timedtextKey('), src.indexOf('  function installNetworkHooks('))}
