@@ -24,6 +24,8 @@
   const SPLIT_MAX = 0.75;
   const DOCK_MIN_H = 200;    // 影片再高（橫置）dock 也留這麼多，否則等於沒得用
   const DOCK_MAX_VH = 0.8;   // 量不到影片時的保險：dock 不吃掉整片畫面
+  // 底色最透只到這裡：再低文字就直接疊在影片畫面上，亮的場景會完全讀不到
+  const ALPHA_MIN = 0.2;
 
   const state = {
     enabled: true,        // false = 全部功能停用，回到 YouTube 原生行為
@@ -42,6 +44,7 @@
     workOpen: false,
     autoScroll: true,
     splitRatio: 0.5,      // 工作區裡字幕分到的高度比例（其餘給提問）
+    uiAlpha: 1,           // 面板與工作區底色的不透明度（桌面版），調低可以透出後面的影片
     mobileMore: false,    // 手機版面板的進階區（詞義／詞庫）是否展開
     panelHidden: false,   // 工具列圖示的整體隱藏（連 EL 圓鈕一起收掉）
     panelCollapsed: false,// 標題列眼睛鈕的收合：面板縮成一顆 EL 圓鈕
@@ -76,6 +79,7 @@
       const split = typeof s.splitRatio === 'number' ? s.splitRatio : s.mobileSplit;
       if (typeof split === 'number') state.splitRatio = clamp(split, SPLIT_MIN, SPLIT_MAX);
       if (typeof s.mobileMore === 'boolean') state.mobileMore = s.mobileMore;
+      if (typeof s.uiAlpha === 'number') state.uiAlpha = clamp(s.uiAlpha, ALPHA_MIN, 1);
       if (typeof s.panelHidden === 'boolean') state.panelHidden = s.panelHidden;
       if (typeof s.panelCollapsed === 'boolean') state.panelCollapsed = s.panelCollapsed;
       if (typeof s.glossEnabled === 'boolean') state.glossEnabled = s.glossEnabled;
@@ -102,6 +106,7 @@
         autoScroll: state.autoScroll,
         splitRatio: state.splitRatio,
         mobileMore: state.mobileMore,
+        uiAlpha: state.uiAlpha,
         panelHidden: state.panelHidden,
         panelCollapsed: state.panelCollapsed,
         panelPos: state.panelPos,
@@ -3287,6 +3292,7 @@
       onDone: saveStackBox,
     });
     applyStackBox(stack);
+    applyUiAlpha();
     // 尺寸跟位置一起記住
     let sizeTimer = null;
     new ResizeObserver(() => {
@@ -4700,6 +4706,32 @@
     workBtn.addEventListener('click', () => toggleWorkspace());
     subRow.append(workBtn);
 
+    // 透明度列（桌面版）：滑到右邊是不透明，往左愈透，可以看到面板後面的影片
+    const alphaRow = el('div', 'el-row');
+    const alphaRange = el('input', 'el-alpha-range');
+    alphaRange.id = 'el-alpha-range';
+    alphaRange.type = 'range';
+    alphaRange.min = String(ALPHA_MIN * 100);
+    alphaRange.max = '100';
+    alphaRange.step = '5';
+    alphaRange.value = String(Math.round(state.uiAlpha * 100));
+    alphaRange.title = '面板與字幕／AI 工作區的底色不透明度（雙擊回到 100%）';
+    alphaRange.addEventListener('input', () => {
+      state.uiAlpha = clamp(Number(alphaRange.value) / 100, ALPHA_MIN, 1);
+      applyUiAlpha();
+    });
+    // 拖動中每一格都存會灌爆設定同步，放開才存
+    alphaRange.addEventListener('change', () => saveSettings());
+    alphaRange.addEventListener('dblclick', () => {
+      alphaRange.value = '100';
+      state.uiAlpha = 1;
+      applyUiAlpha();
+      saveSettings();
+    });
+    const alphaVal = el('span', 'el-gloss-usage el-alpha-val');
+    alphaVal.id = 'el-alpha-val';
+    alphaRow.append(el('span', 'el-label', '不透明'), alphaRange, alphaVal);
+
     // 詞義列
     const glossRow = el('div', 'el-row');
     const glossLabel = el('label', 'el-scroll-label');
@@ -4812,7 +4844,7 @@
     body.append(speedRow);
     if (!IS_MOBILE_YT) body.append(seekRow);   // 手機版併進速度那一列了
     body.append(loopRow);
-    if (!IS_MOBILE_YT) body.append(subRow);    // 手機版這兩顆搬到標題列了
+    if (!IS_MOBILE_YT) body.append(subRow, alphaRow);    // 手機版這兩顆搬到標題列了；透明度只在桌面版
     body.append(more);
     panel.append(header, body);
     if (!IS_MOBILE_YT) panel.append(btns);
@@ -4847,6 +4879,7 @@
     }
     updateMoreSection();
     updatePanel();
+    applyUiAlpha();
     applyPanelVisibility();
   }
 
@@ -4957,6 +4990,22 @@
     const both = sideOn && askOn;
     if (sidebar) sidebar.style.flexGrow = String(both ? state.splitRatio : 1);
     if (ask) ask.style.flexGrow = String(both ? 1 - state.splitRatio : 1);
+  }
+
+  // 底色的不透明度（桌面版）。只調底色、不調整個節點的 opacity：整塊變透明的話
+  // 字也跟著淡掉，「看得到後面」換來的是「看不清字幕」，那就本末倒置了。
+  // 透到一定程度時字加一圈陰影，影片是亮場景時字才不會糊進背景裡。
+  // 手機版不調：dock 貼滿整個寬度，刻意不讓底下的頁面透出來。
+  function applyUiAlpha() {
+    if (IS_MOBILE_YT) return;
+    for (const id of ['el-panel', 'el-stack']) {
+      const node = document.getElementById(id);
+      if (!node) continue;
+      node.style.setProperty('--el-alpha', String(state.uiAlpha));
+      node.classList.toggle('el-see-through', state.uiAlpha < 0.75);
+    }
+    const label = document.getElementById('el-alpha-val');
+    if (label) label.textContent = `${Math.round(state.uiAlpha * 100)}%`;
   }
 
   // 影片下緣。捲動之後播放器會被捲出畫面，那時量到的 bottom 是負的，拿去算 dock

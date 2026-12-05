@@ -15,7 +15,8 @@
   left: 12px;
   bottom: 12px;
   z-index: 3000;
-  background: rgba(20, 20, 20, 0.92);
+  /* --el-alpha 由面板上的「不透明」滑桿寫成 inline（applyUiAlpha），只乘在底色上 */
+  background: rgba(20, 20, 20, calc(0.92 * var(--el-alpha, 1)));
   color: #eee;
   border: 1px solid rgba(255, 255, 255, 0.15);
   border-radius: 8px;
@@ -345,7 +346,7 @@
   /* 在面板(3000)之上：工作區是使用者主動叫出來的，浮起來拖到面板上時該蓋著面板，
      而不是被面板切一角（提問視窗以前就是 3010，合併後沿用）。 */
   z-index: 3010;
-  background: rgba(18, 18, 18, 0.97);
+  background: rgba(18, 18, 18, calc(0.97 * var(--el-alpha, 1)));
   color: #eee;
   border-left: 1px solid rgba(255, 255, 255, 0.15);
   font-family: "Roboto", "Noto Sans TC", sans-serif;
@@ -370,6 +371,24 @@
 #el-stack > #el-sidebar { order: 1; }
 #el-stack > #el-split { order: 2; }
 #el-stack > #el-ask { order: 3; }
+
+/* 底色調透之後，字直接疊在影片上：加一圈陰影，亮的場景才讀得到 */
+.el-see-through {
+  text-shadow: 0 0 2px #000, 0 0 4px #000;
+}
+
+/* 透明度滑桿：橫條上與按鈕同高，不要原生的那條粗軌道撐高整列 */
+.el-alpha-range {
+  width: 90px;
+  height: 14px;
+  margin: 0;
+  accent-color: #3ea6ff;
+  cursor: pointer;
+}
+
+.el-alpha-val {
+  min-width: 3em;
+}
 
 /* 貼齊右側時的寬度把手：左緣一條窄帶，hover 才亮起來 */
 .el-stack-grip {
