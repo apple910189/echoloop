@@ -5461,7 +5461,7 @@
   // 判斷：全螢幕時滑到頂端叫出工具列會改變視埠高度，卻不會改變視窗外框。
   const LAYOUT_FIELDS = [
     'panelPos', 'panelSize', 'miniPos', 'stackPos', 'stackWidth', 'splitRatio',
-    'askOpen', 'askSide', 'askDetached', 'askPos', 'subCompact',
+    'askOpen', 'askSide', 'askDetached', 'askPos', 'subCompact', 'uiAlpha', 'textSize',
   ];
   let layoutArmed = false;   // 按了「記錄」，下一次點 1／2 是存而不是套用
 
@@ -5502,7 +5502,10 @@
     if (typeof l.askDetached === 'boolean') state.askDetached = l.askDetached;
     if (has('askPos')) state.askPos = isBox(l.askPos) ? l.askPos : null;
     if (typeof l.subCompact === 'boolean') state.subCompact = l.subCompact;
+    if (typeof l.uiAlpha === 'number') state.uiAlpha = clamp(l.uiAlpha, ALPHA_MIN, 1);
+    if (typeof l.textSize === 'number') state.textSize = clamp(Math.round(l.textSize), TEXT_SIZE_MIN, TEXT_SIZE_MAX);
     saveSettings();
+    applyUiAlpha();   // 透明度與字級（字級改了高度跟著變，要排在下面重擺之前）
 
     const panel = document.getElementById('el-panel');
     if (panel) {
