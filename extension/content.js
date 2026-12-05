@@ -6,7 +6,7 @@
   window.__echoloopLoaded = true;
 
   // 版本號單一來源：tools/build_userscript.py 會從這裡讀取並同步 manifest.json 與 userscript 頭
-  const ECHOLOOP_VERSION = '0.52.0';
+  const ECHOLOOP_VERSION = '0.53.0';
   const STORAGE_KEY = 'echoloop-settings';
   const SPEED_MIN = 0.1;
   const SPEED_MAX = 4.0;
