@@ -688,8 +688,10 @@
 
 .el-cue-ask {
   flex-shrink: 0;
-  padding: 0 6px;
-  font-size: 12px;
+  /* 「問」跟著字幕字級（v0.54.0）：字放大了它還是 12px 的話，鈕縮在一行的左上角，
+     又小又難點。左右 padding 用 em 一起放大 */
+  padding: 0 0.5em;
+  font-size: calc(var(--el-text, 13px) - 1px);
 }
 
 .el-cue-time {
