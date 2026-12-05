@@ -1764,3 +1764,37 @@
   border-color: #3ea6ff;
   color: #3ea6ff;
 }
+
+/* ---------- 設定面板（⚙） ---------- */
+
+/* 跟詞義小卡一樣不跟著底色透明：它疊在影片或字幕上，透了就讀不清 */
+.el-settings {
+  position: fixed;
+  z-index: 3030;
+  background: rgba(24, 24, 24, 0.97);
+  color: #eee;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 8px;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
+  padding: 6px 10px 10px;
+  font-family: "Roboto", "Noto Sans TC", sans-serif;
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.el-settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.el-settings-title {
+  font-weight: 700;
+  color: #3ea6ff;
+}
+
+.el-settings .el-label {
+  min-width: 56px;
+}

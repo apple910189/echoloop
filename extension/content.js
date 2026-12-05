@@ -4918,7 +4918,8 @@
     compactToggle.addEventListener('click', () => setSubCompact(!state.subCompact));
     subRow.append(workBtn, sideBtn, compactToggle);
 
-    // 透明度列（桌面版）：滑到右邊是不透明，往左愈透，可以看到面板後面的影片
+    // 設定面板（桌面版，⚙ 打開）：透明度與兩組字級。這些是「調一次就不太動」的東西，
+    // 擺在主面板上每次都佔掉一整段寬度（v0.52–0.54 就是這樣，橫條被撐成兩行半）
     const alphaRow = el('div', 'el-row');
     const alphaRange = el('input', 'el-alpha-range');
     alphaRange.id = 'el-alpha-range';
@@ -4959,10 +4960,11 @@
       up.addEventListener('click', () => setTextSize(key, state[key] + 1));
       return [down, val, up];
     };
-    alphaRow.append(
-      el('span', 'el-label', '字幕'), ...sizeCtl('textSize', '字幕', 'sub'),
-      el('span', 'el-label', 'AI'), ...sizeCtl('askTextSize', 'AI 提問', 'ask'),
-    );
+    const subSizeRow = el('div', 'el-row');
+    subSizeRow.append(el('span', 'el-label', '字幕字級'), ...sizeCtl('textSize', '字幕', 'sub'));
+    const askSizeRow = el('div', 'el-row');
+    askSizeRow.append(el('span', 'el-label', 'AI 字級'), ...sizeCtl('askTextSize', 'AI 提問', 'ask'));
+    if (!IS_MOBILE_YT) buildSettings([alphaRow, subSizeRow, askSizeRow]);
 
     // 詞義列
     const glossRow = el('div', 'el-row');
@@ -5044,6 +5046,13 @@
       });
       btns.append(workChip, moreBtn);
     }
+    if (!IS_MOBILE_YT) {
+      const gearBtn = el('button', 'el-btn el-close-btn', '⚙');
+      gearBtn.id = 'el-settings-btn';
+      gearBtn.title = '設定：透明度、字幕與 AI 的字級';
+      gearBtn.addEventListener('click', () => toggleSettings());
+      btns.append(gearBtn);
+    }
     btns.append(powerBtn, hideBtn);
     // 桌面版的面板是一條橫向長條：標題在最左（也是拖曳把手），控制列在中間，
     // 停用／收合這兩顆推到最右。手機版仍是直的，兩者留在同一列標題裡。
@@ -5076,7 +5085,7 @@
     body.append(speedRow);
     if (!IS_MOBILE_YT) body.append(seekRow);   // 手機版併進速度那一列了
     body.append(loopRow);
-    if (!IS_MOBILE_YT) body.append(subRow, alphaRow);    // 手機版這顆搬到標題列了；透明度與字級只在桌面版
+    if (!IS_MOBILE_YT) body.append(subRow);    // 手機版這顆搬到標題列了
     body.append(more);
     panel.append(header, body);
     if (!IS_MOBILE_YT) panel.append(btns);
@@ -5652,6 +5661,49 @@
     layoutMode = mode;
   }
 
+  // ---------- 設定面板（⚙） ----------
+  //
+  // 掛在 uiRoot()（全螢幕時也看得到），貼著 ⚙ 鈕打開：面板在畫面下半就往上開，
+  // 否則往下。點面板以外的地方（⚙ 鈕除外，它自己是開關）就收起來。
+  function buildSettings(rows) {
+    let box = document.getElementById('el-settings');
+    if (box) box.remove();
+    box = el('div', 'el-settings');
+    box.id = 'el-settings';
+    box.style.display = 'none';
+    const head = el('div', 'el-settings-head');
+    head.append(el('span', 'el-settings-title', '設定'));
+    const close = el('button', 'el-btn el-btn-sm el-btn-quiet', '✕');
+    close.addEventListener('click', () => toggleSettings(false));
+    head.append(close);
+    box.append(head, ...rows);
+    uiRoot().appendChild(box);
+  }
+
+  function toggleSettings(open) {
+    const box = document.getElementById('el-settings');
+    const btn = document.getElementById('el-settings-btn');
+    if (!box) return;
+    const show = open != null ? open : box.style.display === 'none';
+    box.style.display = show ? '' : 'none';
+    if (btn) btn.classList.toggle('el-btn-open', show);
+    if (!show || !btn) return;
+    const b = btn.getBoundingClientRect();
+    const w = box.offsetWidth;
+    const h = box.offsetHeight;
+    const up = b.top > window.innerHeight / 2;
+    box.style.left = `${clamp(b.right - w, 4, Math.max(4, window.innerWidth - w - 4))}px`;
+    box.style.top = `${up ? Math.max(4, b.top - h - 6) : Math.min(window.innerHeight - h - 4, b.bottom + 6)}px`;
+  }
+
+  function onSettingsOutside(e) {
+    const box = document.getElementById('el-settings');
+    if (!box || box.style.display === 'none') return;
+    const t = e.target;
+    if (!t || !t.closest || t.closest('#el-settings, #el-settings-btn')) return;
+    toggleSettings(false);
+  }
+
   // 底色的不透明度（桌面版）。只調底色、不調整個節點的 opacity：整塊變透明的話
   // 字也跟著淡掉，「看得到後面」換來的是「看不清字幕」，那就本末倒置了。
   // 透到一定程度時字加一圈陰影，影片是亮場景時字才不會糊進背景裡。
@@ -5990,7 +6042,7 @@
     return document.body;
   }
 
-  const FLOAT_IDS = ['el-panel', 'el-stack', 'el-mini', 'el-gloss'];
+  const FLOAT_IDS = ['el-panel', 'el-stack', 'el-mini', 'el-gloss', 'el-settings'];
 
   // 搬節點會把裡面的捲動位置歸零、輸入框失去焦點與游標（README 說「不搬節點」的
   // 理由就是這個）。這裡躲不掉，所以搬之前記下、搬完還原：字幕捲到哪、提問問到
@@ -6119,6 +6171,7 @@
     const panel = document.getElementById('el-panel');
     const show = !state.panelHidden && !state.panelCollapsed;
     if (panel) panel.style.display = show ? '' : 'none';
+    if (!show) toggleSettings(false);   // ⚙ 收起來了，它打開的設定面板不該飄在畫面上
     // 工作區（字幕＋提問）不是主面板的子節點 —— 只把 #el-panel 收掉的話，它會
     // 留在畫面上，工具列圖示等於沒關掉 EchoLoop。桌面版收的是外層容器，手機版
     // 沒有容器（兩塊直接掛在 dock 上），所以三個 id 一起收，兩邊都對。
@@ -6501,6 +6554,7 @@
   window.addEventListener('resize', () => { if (!IS_MOBILE_YT) freezeLayoutRecord(); });
   initLayoutMode();
   document.addEventListener('pointerdown', onPickOutside, true);
+  document.addEventListener('pointerdown', onSettingsOutside, true);
   if (!IS_MOBILE_YT) {
     document.addEventListener('fullscreenchange', onFullscreenChange);
     document.addEventListener('webkitfullscreenchange', onFullscreenChange);

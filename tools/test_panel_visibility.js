@@ -76,6 +76,7 @@ const HARNESS = `
   function isStackFloating() { return false; }
   function attachAskBox() {}
   function askIsDetached() { return false; }
+  function toggleSettings() {}
 `;
 
 const api = new Function(`
