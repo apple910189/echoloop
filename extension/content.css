@@ -1725,12 +1725,6 @@
   color: #3ea6ff;
 }
 
-/* 版面列：按了「記錄」之後 1／2 外框亮起來，表示下一下是存 */
-.el-layout-armed {
-  border-color: #3ea6ff;
-  color: #3ea6ff;
-}
-
 /* ---------- YouTube 播放器全螢幕 ---------- */
 
 /* 全螢幕時視窗被搬進全螢幕元素（remountFloating）。那裡沒有 YouTube 的頂欄，

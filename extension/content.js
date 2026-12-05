@@ -106,9 +106,7 @@
       if (typeof s.askDetached === 'boolean') state.askDetached = s.askDetached;
       state.askPos = isBox(s.askPos) ? s.askPos : null;
       if (typeof s.subCompact === 'boolean') state.subCompact = s.subCompact;
-      if (Array.isArray(s.layouts)) {
-        state.layouts = [0, 1].map(i => (isLayout(s.layouts[i]) ? s.layouts[i] : null));
-      }
+      if (Array.isArray(s.layouts)) state.layouts = normalizeLayouts(s.layouts);
       if (typeof s.uiAlpha === 'number') state.uiAlpha = clamp(s.uiAlpha, ALPHA_MIN, 1);
       if (typeof s.textSize === 'number') state.textSize = clamp(Math.round(s.textSize), TEXT_SIZE_MIN, TEXT_SIZE_MAX);
       if (typeof s.panelHidden === 'boolean') state.panelHidden = s.panelHidden;
@@ -200,6 +198,18 @@
   // 記住的版面：至少要有存下時的視埠大小，其餘欄位套用時一個一個檢查
   function isLayout(l) {
     return Boolean(l) && typeof l === 'object' && isSize(l.view);
+  }
+
+  // 版面固定兩格：[0] 一般視窗、[1] 全螢幕（v0.53.0 起）。v0.50–0.52 是「1／2 兩格
+  // 任意存，各自帶 fs 旗標」，舊資料依旗標歸位，同一種有兩組時留最近存的那組。
+  function normalizeLayouts(arr) {
+    const out = [null, null];
+    for (const l of arr) {
+      if (!isLayout(l)) continue;
+      const i = l.fs ? 1 : 0;
+      if (!out[i] || (l.savedAt || 0) > (out[i].savedAt || 0)) out[i] = l;
+    }
+    return out;
   }
 
   // ---------- 小工具 ----------
@@ -4897,19 +4907,13 @@
     textUp.addEventListener('click', () => setTextSize(state.textSize + 1));
     alphaRow.append(el('span', 'el-label', '字級'), textDown, textVal, textUp);
 
-    // 版面列：兩組記住的版面（見 applyLayout）。空的那格點一下就是存
+    // 版面：一顆鈕，依當下是不是全螢幕存進對應的那一組（見 saveLayoutForMode）。
+    // 字跟著模式變（記錄1／記錄2），套用則全自動，進出全螢幕的那一下發生
     const layoutRow = el('div', 'el-row');
-    const layoutBtns = [0, 1].map((i) => {
-      const b = el('button', 'el-btn el-btn-sm', String(i + 1));
-      b.id = `el-layout-${i + 1}`;
-      b.addEventListener('click', () => onLayoutSlot(i));
-      return b;
-    });
-    const layoutSave = el('button', 'el-btn el-btn-sm', '記錄');
+    const layoutSave = el('button', 'el-btn el-btn-sm', '記錄1');
     layoutSave.id = 'el-layout-save';
-    layoutSave.title = '把目前所有視窗的位置與大小存起來：按這顆，再點 1 或 2';
-    layoutSave.addEventListener('click', toggleLayoutArm);
-    layoutRow.append(el('span', 'el-label', '版面'), ...layoutBtns, layoutSave);
+    layoutSave.addEventListener('click', saveLayoutForMode);
+    layoutRow.append(el('span', 'el-label', '版面'), layoutSave);
 
     // 詞義列
     const glossRow = el('div', 'el-row');
@@ -5467,14 +5471,13 @@
   // 只存版面，不存開關（工作區開不開、整體隱藏）—— 那些是「現在要不要看」，不是
   // 「擺在哪」，套用版面不該把關掉的東西變出來。
   //
-  // 「全螢幕」看的是瀏覽器視窗佔滿整個螢幕（macOS 綠色鈕／F11），不是 YouTube 的
-  // 播放器全螢幕 —— 後者只有播放器畫得出來，EchoLoop 本來就看不到。不用視埠大小
-  // 判斷：全螢幕時滑到頂端叫出工具列會改變視埠高度，卻不會改變視窗外框。
+  // 「全螢幕」是瀏覽器視窗佔滿整個螢幕（macOS 綠色鈕／F11），或 YouTube 播放器全螢幕
+  // （document.fullscreenElement）。不用視埠大小判斷：全螢幕時滑到頂端叫出工具列會
+  // 改變視埠高度，卻不會改變視窗外框。
   const LAYOUT_FIELDS = [
     'panelPos', 'panelSize', 'miniPos', 'stackPos', 'stackWidth', 'splitRatio',
     'askOpen', 'askSide', 'askDetached', 'askPos', 'subCompact', 'uiAlpha', 'textSize',
   ];
-  let layoutArmed = false;   // 按了「記錄」，下一次點 1／2 是存而不是套用
 
   function isFullscreenish() {
     if (document.fullscreenElement) return true;
@@ -5540,41 +5543,32 @@
     updateMini();
   }
 
-  function onLayoutSlot(i) {
-    const saved = state.layouts[i];
-    if (layoutArmed || !saved) {
-      const snap = snapshotLayout();
-      state.layouts = state.layouts.map((l, j) => (j === i ? snap : l));
-      layoutArmed = false;
-      saveSettings();
-      toast(`版面 ${i + 1} 已記錄（${snap.fs ? '全螢幕' : '一般視窗'}，${snap.view.width}×${snap.view.height}）`);
-    } else {
-      applyLayout(saved);
-      toast(`已套用版面 ${i + 1}`);
-    }
-    updateLayoutButtons();
-  }
-
-  function toggleLayoutArm() {
-    layoutArmed = !layoutArmed;
-    if (layoutArmed) toast('點 1 或 2，把目前的版面存進去');
+  // 版面一律依「現在是不是全螢幕」歸位：一般視窗存第 1 組、全螢幕存第 2 組。
+  // v0.50–0.52 是 1／2 兩顆鈕自己挑格子存、再點一下套用；實際上只有「一般一組、
+  // 全螢幕一組」這種用法，而挑錯格子的話自動套用就套錯，所以改成不用挑。
+  function saveLayoutForMode() {
+    const snap = snapshotLayout();
+    const i = snap.fs ? 1 : 0;
+    state.layouts = state.layouts.map((l, j) => (j === i ? snap : l));
+    saveSettings();
+    toast(`已記錄版面 ${i + 1}（${snap.fs ? '全螢幕' : '一般視窗'}）：之後${snap.fs ? '進入' : '離開'}全螢幕會自動套用`);
     updateLayoutButtons();
   }
 
   function updateLayoutButtons() {
-    const arm = document.getElementById('el-layout-save');
-    if (arm) arm.classList.toggle('el-btn-on', layoutArmed);
-    state.layouts.forEach((l, i) => {
-      const btn = document.getElementById(`el-layout-${i + 1}`);
-      if (!btn) return;
-      btn.textContent = l && l.fs ? `${i + 1}⛶` : String(i + 1);
-      btn.classList.toggle('el-btn-quiet', !l);
-      btn.classList.toggle('el-layout-armed', layoutArmed);
-      const what = l ? `${l.fs ? '全螢幕' : '一般視窗'}，${l.view.width}×${l.view.height}` : '尚未記錄';
-      btn.title = layoutArmed || !l
-        ? `把目前所有視窗的位置與大小存成版面 ${i + 1}（${what}）`
-        : `套用版面 ${i + 1}（${what}）。進出全螢幕時會自動套用同一種的版面`;
-    });
+    const btn = document.getElementById('el-layout-save');
+    if (!btn) return;
+    const fs = isFullscreenish();
+    const i = fs ? 1 : 0;
+    const l = state.layouts[i];
+    btn.textContent = `記錄${i + 1}`;
+    btn.classList.toggle('el-btn-quiet', !l);
+    const mode = fs ? '全螢幕' : '一般視窗';
+    btn.title = l
+      ? `把目前所有視窗的位置、大小、透明度與字級存成${mode}版面（覆寫已存的那組）。`
+        + `${fs ? '進入' : '離開'}全螢幕時會自動套用`
+      : `把目前所有視窗的位置、大小、透明度與字級存成${mode}版面。`
+        + `之後${fs ? '進入' : '離開'}全螢幕時會自動套用`;
   }
 
   // 進出全螢幕的那一下自動套用。只看「變了沒」：同一種狀態下的視窗縮放不套，
@@ -5582,16 +5576,13 @@
   let lastFullscreen = null;
   function autoApplyLayout() {
     const fs = isFullscreenish();
+    updateLayoutButtons();   // 鈕上的字跟著模式換
     if (lastFullscreen === null || fs === lastFullscreen) { lastFullscreen = fs; return; }
     lastFullscreen = fs;
-    let best = -1;
-    state.layouts.forEach((l, i) => {
-      if (!l || l.fs !== fs) return;
-      if (best < 0 || (l.savedAt || 0) > (state.layouts[best].savedAt || 0)) best = i;
-    });
-    if (best < 0) return;
-    applyLayout(state.layouts[best]);
-    toast(`${fs ? '進入' : '離開'}全螢幕：已套用版面 ${best + 1}`);
+    const l = state.layouts[fs ? 1 : 0];
+    if (!l) return;
+    applyLayout(l);
+    toast(`${fs ? '進入' : '離開'}全螢幕：已套用版面 ${fs ? 2 : 1}`);
   }
 
   // 底色的不透明度（桌面版）。只調底色、不調整個節點的 opacity：整塊變透明的話
@@ -5969,6 +5960,7 @@
     if (stack && stack.classList.contains('el-floating')) applyStackBox(stack);
     applyAskFloat();
     updateMini();
+    updateLayoutButtons();
   }
 
   // 停用/啟用整個外掛。停用時所有行為回到 YouTube 原生；設定保留，重新啟用即恢復。
