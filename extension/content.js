@@ -67,7 +67,8 @@
     subCompact: false,    // 精簡模式：字幕那半只留字幕列表，標題列與工具列收掉（桌面版）
     layouts: [null, null],// 記住的兩組版面（見 snapshotLayout），各帶存下時是否全螢幕
     uiAlpha: 1,           // 面板與工作區底色的不透明度（桌面版），調低可以透出後面的影片
-    textSize: 13,         // 字幕與 AI 提問內文的字級（桌面版，px）
+    textSize: 13,         // 字幕內文的字級（桌面版，px；名字沿用 v0.52 兩邊共用時的）
+    askTextSize: 13,      // AI 提問內文的字級（桌面版，px）
     mobileMore: false,    // 手機版面板的進階區（詞義／詞庫）是否展開
     panelHidden: false,   // 工具列圖示的整體隱藏（連 EL 圓鈕一起收掉）
     panelCollapsed: false,// 標題列眼睛鈕的收合：面板縮成一顆 EL 圓鈕
@@ -111,6 +112,9 @@
       if (Array.isArray(s.layouts)) state.layouts = normalizeLayouts(s.layouts);
       if (typeof s.uiAlpha === 'number') state.uiAlpha = clamp(s.uiAlpha, ALPHA_MIN, 1);
       if (typeof s.textSize === 'number') state.textSize = clamp(Math.round(s.textSize), TEXT_SIZE_MIN, TEXT_SIZE_MAX);
+      // v0.52–0.53 字幕與提問共用 textSize；分開之後提問先沿用那個值，看起來不會突然變
+      const askSize = typeof s.askTextSize === 'number' ? s.askTextSize : s.textSize;
+      if (typeof askSize === 'number') state.askTextSize = clamp(Math.round(askSize), TEXT_SIZE_MIN, TEXT_SIZE_MAX);
       if (typeof s.panelHidden === 'boolean') state.panelHidden = s.panelHidden;
       if (typeof s.panelCollapsed === 'boolean') state.panelCollapsed = s.panelCollapsed;
       if (typeof s.glossEnabled === 'boolean') state.glossEnabled = s.glossEnabled;
@@ -146,6 +150,7 @@
         layouts: state.layouts,
         uiAlpha: state.uiAlpha,
         textSize: state.textSize,
+        askTextSize: state.askTextSize,
         panelHidden: state.panelHidden,
         panelCollapsed: state.panelCollapsed,
         panelPos: state.panelPos,
@@ -4915,18 +4920,25 @@
     alphaVal.id = 'el-alpha-val';
     alphaRow.append(el('span', 'el-label', '不透明'), alphaRange, alphaVal);
 
-    // 字級：只管字幕與 AI 提問的內文（按鈕、標題列不跟著變，那些放大了只會擠掉空間）
-    const textDown = el('button', 'el-btn', '−');
-    textDown.title = '字幕與 AI 提問的字小一點';
-    textDown.addEventListener('click', () => setTextSize(state.textSize - 1));
-    const textVal = el('span', 'el-speed-val el-text-size-val');
-    textVal.id = 'el-text-size-val';
-    textVal.title = `目前字級（雙擊回到 ${TEXT_SIZE_DEFAULT}px）`;
-    textVal.addEventListener('dblclick', () => setTextSize(TEXT_SIZE_DEFAULT));
-    const textUp = el('button', 'el-btn', '＋');
-    textUp.title = '字幕與 AI 提問的字大一點';
-    textUp.addEventListener('click', () => setTextSize(state.textSize + 1));
-    alphaRow.append(el('span', 'el-label', '字級'), textDown, textVal, textUp);
+    // 字級：字幕與 AI 提問各一組，只管內文（按鈕、標題列不跟著變，那些放大了只會擠掉
+    // 空間）。分開是因為兩邊的讀法不同：字幕是一邊聽一邊掃，提問是坐下來讀長段落
+    const sizeCtl = (key, who, idSuffix) => {
+      const down = el('button', 'el-btn', '−');
+      down.title = `${who}的字小一點`;
+      down.addEventListener('click', () => setTextSize(key, state[key] - 1));
+      const val = el('span', 'el-speed-val el-text-size-val');
+      val.id = `el-text-size-${idSuffix}`;
+      val.title = `${who}的字級（雙擊回到 ${TEXT_SIZE_DEFAULT}px）`;
+      val.addEventListener('dblclick', () => setTextSize(key, TEXT_SIZE_DEFAULT));
+      const up = el('button', 'el-btn', '＋');
+      up.title = `${who}的字大一點`;
+      up.addEventListener('click', () => setTextSize(key, state[key] + 1));
+      return [down, val, up];
+    };
+    alphaRow.append(
+      el('span', 'el-label', '字幕'), ...sizeCtl('textSize', '字幕', 'sub'),
+      el('span', 'el-label', 'AI'), ...sizeCtl('askTextSize', 'AI 提問', 'ask'),
+    );
 
     // 版面：一顆鈕，依當下是不是全螢幕存進對應的那一組（見 saveLayoutForMode）。
     // 字跟著模式變（記錄1／記錄2），套用則全自動，進出全螢幕的那一下發生
@@ -5497,7 +5509,7 @@
   // 改變視埠高度，卻不會改變視窗外框。
   const LAYOUT_FIELDS = [
     'panelPos', 'panelSize', 'miniPos', 'stackPos', 'stackWidth', 'splitRatio',
-    'askOpen', 'askSide', 'askDetached', 'askPos', 'subCompact', 'uiAlpha', 'textSize',
+    'askOpen', 'askSide', 'askDetached', 'askPos', 'subCompact', 'uiAlpha', 'textSize', 'askTextSize',
     'askDirect',
   ];
 
@@ -5545,6 +5557,9 @@
     }
     if (typeof l.uiAlpha === 'number') state.uiAlpha = clamp(l.uiAlpha, ALPHA_MIN, 1);
     if (typeof l.textSize === 'number') state.textSize = clamp(Math.round(l.textSize), TEXT_SIZE_MIN, TEXT_SIZE_MAX);
+    // 分開之前存的版面只有 textSize，那時它也管提問
+    const askSize = typeof l.askTextSize === 'number' ? l.askTextSize : l.textSize;
+    if (typeof askSize === 'number') state.askTextSize = clamp(Math.round(askSize), TEXT_SIZE_MIN, TEXT_SIZE_MAX);
     saveSettings();
     applyUiAlpha();   // 透明度與字級（字級改了高度跟著變，要排在下面重擺之前）
 
@@ -5631,19 +5646,25 @@
     applyTextSize();
   }
 
-  // 字級走 CSS 變數 --el-text（掛在 #el-stack，分離的提問也在它底下），
-  // 由 .el-cue／.el-cue-trans／.el-ask-msg／.el-ask-input 取用。手機版不設：
-  // 那邊有自己為觸控調過的字級。
+  // 字級走兩個 CSS 變數，都掛在 #el-stack（分離的提問也在它底下）：
+  //   --el-text      字幕：.el-cue／.el-cue-trans／.el-cue-time／.el-cue-ask（「問」鈕）
+  //   --el-ask-text  提問：.el-ask-msg／.el-ask-input
+  // 手機版不設：那邊有自己為觸控調過的字級，CSS 的 fallback 是原本的 13px。
   function applyTextSize() {
     if (IS_MOBILE_YT) return;
     const stack = document.getElementById('el-stack');
-    if (stack) stack.style.setProperty('--el-text', `${state.textSize}px`);
-    const label = document.getElementById('el-text-size-val');
-    if (label) label.textContent = `${state.textSize}px`;
+    if (stack) {
+      stack.style.setProperty('--el-text', `${state.textSize}px`);
+      stack.style.setProperty('--el-ask-text', `${state.askTextSize}px`);
+    }
+    for (const [key, id] of [['textSize', 'el-text-size-sub'], ['askTextSize', 'el-text-size-ask']]) {
+      const label = document.getElementById(id);
+      if (label) label.textContent = `${state[key]}px`;
+    }
   }
 
-  function setTextSize(px) {
-    state.textSize = clamp(Math.round(px), TEXT_SIZE_MIN, TEXT_SIZE_MAX);
+  function setTextSize(key, px) {
+    state[key] = clamp(Math.round(px), TEXT_SIZE_MIN, TEXT_SIZE_MAX);
     applyTextSize();
     saveSettings();
   }
