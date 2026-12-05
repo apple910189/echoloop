@@ -4849,7 +4849,9 @@
       speedRow.append(speedDown, speedVal, speedUp, back, secInput, fwd);
     } else {
       speedRow.append(el('span', 'el-label', '速度'), speedDown, speedVal, speedUp, speedReset);
-      seekRow.append(el('span', 'el-label', '跳轉'), back, secInput, el('span', 'el-label', 's'), fwd);
+      // 「s」是秒數的單位，要黏著輸入框與 »：用 .el-label 的話有 26px 最小寬度，
+      // 中間空出一截，看起來像兩組
+      seekRow.append(el('span', 'el-label', '跳轉'), back, secInput, el('span', 'el-label el-unit', 's'), fwd);
     }
 
     // 循環列
