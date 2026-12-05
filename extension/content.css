@@ -1599,3 +1599,18 @@
   font-variant-numeric: tabular-nums;
   margin-left: auto;
 }
+
+/* ---------- 逐字高亮（卡拉 OK） ----------
+   正在播的那一句：還沒念到的字壓暗，念過的恢復白色，當下那個字上色。
+   只動 color / background，不動字重 —— 字重一變整行會重新折行、跳來跳去。 */
+/* 只壓暗「還沒念到的字」，標點與空白不動 —— 否則一句念完句號還是暗的 */
+.el-cue.el-kara .el-w:not(.el-w-sung):not(.el-w-now) {
+  color: rgba(255, 255, 255, 0.5);
+}
+
+.el-cue.el-kara .el-w-now {
+  color: #fff;
+  background: rgba(62, 166, 255, 0.45);
+  border-radius: 3px;
+  box-shadow: 0 0 0 2px rgba(62, 166, 255, 0.45);
+}

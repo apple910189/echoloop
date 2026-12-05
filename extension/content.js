@@ -1018,7 +1018,7 @@
     if (!res.ok) throw new Error(`timedtext HTTP ${res.status}`);
     const body = await res.text();
     if (!body.trim()) throw new Error('EMPTY_BODY');
-    return parseJson3(JSON.parse(body));
+    return parseTimedtext(JSON.parse(body));
   }
 
   // 路線二：攔截播放器自己發出的 timedtext 請求（它帶合法 token），
@@ -1075,7 +1075,7 @@
     if (!body || !body.trim()) return;
     let data;
     try { data = JSON.parse(body); } catch (e) { return; }
-    const cues = parseJson3(data);
+    const cues = parseTimedtext(data);
     if (!cues.length) return;
     const videoId = params.get('v');
     const key = timedtextKey(params);
@@ -3631,18 +3631,162 @@
       if (t >= state.cues[i].start && t < state.cues[i].end) { idx = i; break; }
       if (state.cues[i].start > t) break;
     }
-    if (idx === state.activeCueIndex) return;
-    const listNode = document.getElementById('el-cue-list');
-    if (!listNode) return;
-    listNode.querySelectorAll('.el-cue-active').forEach(n => n.classList.remove('el-cue-active'));
-    state.activeCueIndex = idx;
-    if (idx >= 0) {
-      const row = listNode.querySelector(`.el-cue[data-index="${idx}"]`);
-      if (row) {
-        row.classList.add('el-cue-active');
-        if (state.autoScroll) row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    if (idx !== state.activeCueIndex) {
+      const listNode = document.getElementById('el-cue-list');
+      if (!listNode) return;
+      listNode.querySelectorAll('.el-cue-active').forEach(n => n.classList.remove('el-cue-active'));
+      state.activeCueIndex = idx;
+      if (idx >= 0) {
+        const row = listNode.querySelector(`.el-cue[data-index="${idx}"]`);
+        if (row) {
+          row.classList.add('el-cue-active');
+          if (state.autoScroll) row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        }
       }
     }
+    kickKaraoke();
+  }
+
+  // ---------- 逐字高亮（卡拉 OK） ----------
+  //
+  // 整句亮起來只告訴你「在這一句」，精聽時真正想知道的是「現在念到哪個字」——
+  // 尤其是語速快、連音多的地方，眼睛跟不上就會整句一起漏掉。
+  //
+  // 時間來源：自動字幕（ASR）的 json3 每個字都帶 `tOffsetMs`，是真的逐字時間；
+  // 人工字幕整行只有一段，只能在那一行之內依字元位置內插。這份時間另外存在
+  // `cues.words`，不經過 mergeIntoSentences —— 切句會 trim、會重新接字，要在那條
+  // 路上一路帶著字元對應太脆弱；高亮時再用「同一個字」把兩邊對回來就好。
+  //
+  // timeupdate 只有 ~4Hz，一個字常常不到 250ms，用它會一次跳兩三個字，
+  // 所以播放中改用 requestAnimationFrame，暫停就停掉。
+
+  const KARA_SLACK = 0.5;     // 找字時往句子兩端多看的秒數（切句內插的邊界不精確）
+  const KARA_LOOKAHEAD = 4;   // 對不上時往後找幾個字（ASR 偶爾多/少一個字）
+
+  function parseTimedtext(data) {
+    const cues = parseJson3(data);
+    cues.words = parseJson3Words(data);
+    return cues;
+  }
+
+  // [{t, w}]，依時間排序；w 與 tokenizeRow 的 dataset.w 同一套正規化
+  function parseJson3Words(data) {
+    const evs = (data.events || []).filter(ev => ev.segs && !ev.aAppend);
+    const out = [];
+    evs.forEach((ev, i) => {
+      const start = ev.tStartMs / 1000;
+      let end = (ev.tStartMs + (ev.dDurationMs || 3000)) / 1000;
+      const next = evs[i + 1];
+      if (next && next.tStartMs / 1000 > start) end = Math.min(end, next.tStartMs / 1000);
+      ev.segs.forEach((seg, k) => {
+        const text = seg.utf8 || '';
+        const segStart = start + (seg.tOffsetMs || 0) / 1000;
+        const nextSeg = ev.segs[k + 1];
+        const segEnd = nextSeg && nextSeg.tOffsetMs != null
+          ? start + nextSeg.tOffsetMs / 1000 : Math.max(end, segStart);
+        // ASR 的每一段是「前置空白 + 一個字」（" saw"），空白不能算進位置，
+        // 不然每個字都被往後推一截
+        const lead = text.length - text.trimStart().length;
+        const span = Math.max(1, text.length - lead);
+        for (const m of text.matchAll(WORD_RE)) {
+          const frac = (m.index - lead) / span;
+          out.push({ t: segStart + (segEnd - segStart) * frac, w: normalizeWord(m[0]) });
+        }
+      });
+    });
+    out.sort((a, b) => a.t - b.t);
+    return out;
+  }
+
+  // 這一句每個 .el-w 的開始時間。對不上的字（例如 ASR 與顯示文字差一個字、
+  // 舊資料沒有 words）在前後兩個「對得上的字」之間依字元位置內插 —— 不能在整句
+  // 範圍內插，那樣算出來的時間可能比下一個字的真實時間還晚，把它也一起拖慢。
+  function karaokeTimes(cue, spans) {
+    const words = state.cues.words || [];
+    let lo = 0;
+    let hi = words.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (words[mid].t < cue.start - KARA_SLACK) lo = mid + 1; else hi = mid;
+    }
+    const times = spans.map(() => null);
+    let j = lo;
+    spans.forEach((span, k) => {
+      for (let m = j; m < Math.min(words.length, j + KARA_LOOKAHEAD); m++) {
+        if (words[m].t > cue.end + KARA_SLACK) break;
+        if (words[m].w === span.dataset.w) { times[k] = words[m].t; j = m + 1; break; }
+      }
+    });
+
+    const pos = k => (k < 0 ? 0 : k >= spans.length ? cue.text.length : Number(spans[k].dataset.p));
+    const at = k => (k < 0 ? cue.start : k >= spans.length ? cue.end : times[k]);
+    for (let k = 0; k < spans.length; k++) {
+      if (times[k] != null) continue;
+      let b = k;
+      while (b < spans.length && times[b] == null) b++;
+      const a = k - 1;
+      const t0 = at(a);
+      const t1 = Math.max(t0, at(b));
+      const p0 = pos(a);
+      const p1 = Math.max(p0 + 1, pos(b));
+      for (let q = k; q < b; q++) times[q] = t0 + (t1 - t0) * ((pos(q) - p0) / (p1 - p0));
+      k = b - 1;
+    }
+    // 強制遞增，免得高亮倒退
+    for (let k = 1; k < times.length; k++) times[k] = Math.max(times[k], times[k - 1]);
+    return times;
+  }
+
+  const kara = { idx: -1, row: null, spans: [], times: [], n: -1, raf: null };
+
+  function clearKaraoke() {
+    if (kara.row) {
+      kara.row.classList.remove('el-kara');
+      kara.spans.forEach(s => s.classList.remove('el-w-sung', 'el-w-now'));
+    }
+    kara.idx = -1;
+    kara.row = null;
+    kara.spans = [];
+    kara.times = [];
+    kara.n = -1;
+  }
+
+  function attachKaraoke(idx) {
+    clearKaraoke();
+    const cue = state.cues[idx];
+    const row = cue && document.querySelector(`#el-cue-list .el-cue[data-index="${idx}"]`);
+    if (!row) return;
+    tokenizeRow(row);
+    kara.idx = idx;
+    kara.row = row;
+    kara.spans = Array.from(row.querySelectorAll('.el-cue-text .el-w'));
+    kara.times = karaokeTimes(cue, kara.spans);
+    row.classList.add('el-kara');
+  }
+
+  function karaokeTick() {
+    kara.raf = null;
+    const video = getVideo();
+    const idx = state.activeCueIndex;
+    if (!video || idx < 0 || !state.workOpen) { clearKaraoke(); return; }
+    // renderCueList 會整批換掉節點，換過就重新接
+    if (idx !== kara.idx || !kara.row || !kara.row.isConnected) attachKaraoke(idx);
+    const t = video.currentTime;
+    let n = 0;
+    while (n < kara.times.length && kara.times[n] <= t) n++;
+    if (n !== kara.n) {
+      kara.n = n;
+      kara.spans.forEach((s, i) => {
+        s.classList.toggle('el-w-sung', i < n - 1);
+        s.classList.toggle('el-w-now', i === n - 1);
+      });
+    }
+    if (!video.paused) kara.raf = requestAnimationFrame(karaokeTick);
+  }
+
+  // 暫停或拖動進度時 timeupdate 仍會來一次，這裡跑一格就會把畫面對上
+  function kickKaraoke() {
+    if (kara.raf == null) kara.raf = requestAnimationFrame(karaokeTick);
   }
 
   // ---------- AI 提問 ----------
