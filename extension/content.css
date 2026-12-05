@@ -559,25 +559,6 @@
 }
 
 
-/* 選段指示列：藍色（進行中的操作，不是警告） */
-.el-pick-hint {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 10px;
-  background: rgba(62, 166, 255, 0.12);
-  border-bottom: 1px solid rgba(62, 166, 255, 0.3);
-  font-size: 11px;
-  line-height: 1.6;
-  color: #cfe8ff;
-}
-
-.el-pick-hint .el-hint-text {
-  flex: 1;
-  min-width: 0;
-}
-
 /* ---------- 已存的選段循環 ---------- */
 
 /* 平常只有一條細橫條，滑過去（或點一下釘住）才展開。展開的清單是絕對定位、

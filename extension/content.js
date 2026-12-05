@@ -3184,18 +3184,20 @@
       if (mark) mark.classList.add('el-w-from');
     }
 
-    const hint = document.getElementById('el-pick-hint');
-    if (!hint) return;
-    hint.replaceChildren();
-    if (!picking) { hint.style.display = 'none'; return; }
-    hint.style.display = '';
-    const what = mode === 'ask' ? '要問的內容' : '片段';
-    hint.append(el('span', 'el-hint-text', from
-      ? `起點「${from.word}」—— 再點結束的單字（可跨句）`
-      : `點字幕上的第一個單字，圈出${what}`));
-    const cancel = el('button', 'el-btn el-btn-sm el-btn-quiet', '取消');
-    cancel.addEventListener('click', () => cancelPick(mode === 'ask' ? '取消選取' : '取消選段'));
-    hint.append(cancel);
+    // 以前這裡還有一條「點字幕上的第一個單字…」的提示列，挑字時從字幕上方彈出來，
+    // 把整個清單往下推一列。v0.53.0 拿掉：起點已經有藍底標著，取消改成點字幕以外的
+    // 地方（onPickOutside），那條列只剩把字幕推來推去的作用。
+  }
+
+  // 挑字中點到字幕清單以外的地方＝取消。capture 階段攔 pointerdown：點的若是會
+  // stopPropagation 的東西（播放器、YouTube 的按鈕）也收得到。開始挑字的那兩顆鈕
+  // 除外 —— 它們本來就是「再按一次取消」，這裡先取消的話那一下 click 又會重新開始。
+  function onPickOutside(e) {
+    if (!state.pick) return;
+    const t = e.target;
+    if (!t || !t.closest) return;
+    if (t.closest('#el-cue-list, #el-ask-pick, #el-pick-btn')) return;
+    cancelPick(state.pick.mode === 'ask' ? '取消選取' : '取消選段');
   }
 
   function armHover(span) {
@@ -3472,11 +3474,6 @@
     transStatus.id = 'el-trans-status';
     tools.append(transAllBtn, plainBtn, copyBtn, langSelect, transStatus, transClearBtn);
 
-    // 選段模式的指示列（點第一個字 → 點第二個字），只在選段中出現
-    const pickHint = el('div', 'el-pick-hint');
-    pickHint.id = 'el-pick-hint';
-    pickHint.style.display = 'none';
-
     // 已存的選段：擺在字幕上方，跟挑字的地方在同一個視窗裡
     const segList = el('div', 'el-seg-list');
     segList.id = 'el-seg-list';
@@ -3491,7 +3488,7 @@
     list.addEventListener('mouseleave', () => { cancelHover(); hideGloss(); });
     list.addEventListener('click', onCueListClickCapture, true);
 
-    sidebar.append(compactGrip, header, tools, pickHint, segList, list);
+    sidebar.append(compactGrip, header, tools, segList, list);
     const host = workHost();
     host.appendChild(sidebar);
     if (!IS_MOBILE_YT) {
@@ -6419,6 +6416,7 @@
     }, 200);
   });
   lastFullscreen = isFullscreenish();
+  document.addEventListener('pointerdown', onPickOutside, true);
   if (!IS_MOBILE_YT) {
     document.addEventListener('fullscreenchange', onFullscreenChange);
     document.addEventListener('webkitfullscreenchange', onFullscreenChange);
