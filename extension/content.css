@@ -1704,7 +1704,8 @@
 }
 
 #el-sidebar.el-compact > .el-sidebar-header,
-#el-sidebar.el-compact > .el-sidebar-tools {
+#el-sidebar.el-compact > .el-sidebar-tools,
+#el-sidebar.el-compact .el-cue-time {
   display: none;
 }
 
