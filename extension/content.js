@@ -407,6 +407,30 @@
     setSeekSec(state.seekSec + delta);
   }
 
+  // ---------- 音量 ----------
+
+  const VOLUME_STEP = 5; // 與 YouTube 原生 ↑/↓ 相同的 5%
+
+  // ↑/↓ 讓給了跳轉秒數，音量改由 Shift+↑/↓ 接手。YouTube 原生的 Shift+↑/↓
+  // 不調音量，所以得自己做。優先走播放器 API：直接寫 video.volume 的話，
+  // YouTube 的音量滑桿不會跟著動，而且它會在下一次同步時把值蓋回去。
+  function adjustVolume(delta) {
+    const player = document.getElementById('movie_player');
+    let vol;
+    if (player && typeof player.getVolume === 'function' && typeof player.setVolume === 'function') {
+      vol = clamp(Math.round(player.getVolume()) + delta, 0, 100);
+      player.setVolume(vol);
+      if (vol > 0 && typeof player.isMuted === 'function' && player.isMuted()) player.unMute();
+    } else {
+      const video = getVideo();
+      if (!video) return;
+      vol = clamp(Math.round(video.volume * 100) + delta, 0, 100);
+      video.volume = vol / 100;
+      if (vol > 0) video.muted = false;
+    }
+    toast(`音量 ${vol}%`);
+  }
+
   // ---------- 循環（A-B 與選段共用檢查邏輯） ----------
 
   function activeLoop() {
@@ -4508,7 +4532,7 @@
     secInput.min = String(SEEK_MIN);
     secInput.max = String(SEEK_MAX);
     secInput.step = String(SEEK_STEP);
-    secInput.title = '快進/快退秒數（0.5–30，每階 0.5；快捷鍵 Q / W）';
+    secInput.title = '快進/快退秒數（0.5–30，每階 0.5；快捷鍵 ↑ / ↓）';
     secInput.addEventListener('change', () => setSeekSec(Number(secInput.value), true));
     const fwd = el('button', 'el-btn', '»');
     fwd.title = '快進（快捷鍵 X）';
@@ -5323,7 +5347,7 @@
     if (typeof e.code === 'string') {
       const letter = /^Key([A-Z])$/.exec(e.code);
       if (letter) return letter[1].toLowerCase();
-      if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') return e.code.toLowerCase();
+      if (/^Arrow(Left|Right|Up|Down)$/.test(e.code)) return e.code.toLowerCase();
     }
     if (typeof e.key === 'string' && e.key.length > 1) return e.key.toLowerCase();
     return null;
@@ -5369,8 +5393,12 @@
       case 'arrowright': seekBy(state.seekSec); break;
       case 'z': seekBy(-state.seekSec); break;
       case 'x': seekBy(state.seekSec); break;
-      case 'q': adjustSeekSec(-SEEK_STEP); break;
-      case 'w': adjustSeekSec(SEEK_STEP); break;
+      case 'arrowup':
+        if (e.shiftKey) adjustVolume(VOLUME_STEP); else adjustSeekSec(SEEK_STEP);
+        break;
+      case 'arrowdown':
+        if (e.shiftKey) adjustVolume(-VOLUME_STEP); else adjustSeekSec(-SEEK_STEP);
+        break;
       case 's': setSpeed(state.speed - step); break;
       case 'd': setSpeed(state.speed + step); break;
       case 'r': setSpeed(1); break;
