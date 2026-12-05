@@ -65,6 +65,7 @@
     askDirect: false,     // 圈完字幕直接請 AI 解釋，不必再按建議或打字
     askPos: null,         // 分離後提問視窗的 {left, top, width, height}
     subCompact: false,    // 精簡模式：字幕那半只留字幕列表，標題列與工具列收掉（桌面版）
+    loopOpen: false,      // 主面板「循環」那組（選段／A／B／清除）展開與否（桌面版）
     layouts: [null, null],// 記住的兩組版面（見 snapshotLayout），各帶存下時是否全螢幕
     uiAlpha: 1,           // 面板與工作區底色的不透明度（桌面版），調低可以透出後面的影片
     textSize: 13,         // 字幕內文的字級（桌面版，px；名字沿用 v0.52 兩邊共用時的）
@@ -109,6 +110,7 @@
       if (typeof s.askDirect === 'boolean') state.askDirect = s.askDirect;
       state.askPos = isBox(s.askPos) ? s.askPos : null;
       if (typeof s.subCompact === 'boolean') state.subCompact = s.subCompact;
+      if (typeof s.loopOpen === 'boolean') state.loopOpen = s.loopOpen;
       if (Array.isArray(s.layouts)) state.layouts = normalizeLayouts(s.layouts);
       if (typeof s.uiAlpha === 'number') state.uiAlpha = clamp(s.uiAlpha, ALPHA_MIN, 1);
       if (typeof s.textSize === 'number') state.textSize = clamp(Math.round(s.textSize), TEXT_SIZE_MIN, TEXT_SIZE_MAX);
@@ -147,6 +149,7 @@
         askDirect: state.askDirect,
         askPos: state.askPos,
         subCompact: state.subCompact,
+        loopOpen: state.loopOpen,
         layouts: state.layouts,
         uiAlpha: state.uiAlpha,
         textSize: state.textSize,
@@ -4871,7 +4874,25 @@
     btnClear.addEventListener('click', () => clearLoop());
     const loopStatus = el('span', 'el-loop-status');
     loopStatus.id = 'el-loop-status';
-    loopRow.append(el('span', 'el-label', '循環'), btnPick, btnA, btnB, btnClear, loopStatus);
+    if (IS_MOBILE_YT) {
+      loopRow.append(el('span', 'el-label', '循環'), btnPick, btnA, btnB, btnClear, loopStatus);
+    } else {
+      // 桌面版「循環」是一顆開關：平常只露這顆（和正在跑的循環範圍），按了才展開
+      // 選段／A／B／清除。快捷鍵 G／A／B／E 不受影響，收著也照樣能用
+      const loopBtn = el('button', 'el-btn', '循環');
+      loopBtn.id = 'el-loop-btn';
+      loopBtn.addEventListener('click', () => {
+        state.loopOpen = !state.loopOpen;
+        saveSettings();
+        updatePanel();
+        const panel = document.getElementById('el-panel');
+        if (panel) applyPanelPos(panel);   // 展開變寬，靠右時要重夾一次
+      });
+      const loopTools = el('span', 'el-loop-tools');
+      loopTools.id = 'el-loop-tools';
+      loopTools.append(btnPick, btnA, btnB, btnClear);
+      loopRow.append(loopBtn, loopTools, loopStatus);
+    }
 
     // 工作區列：字幕與 AI 提問現在是同一塊，所以只有一顆鈕（見 toggleWorkspace）
     const subRow = el('div', 'el-row');
@@ -6216,6 +6237,21 @@
       } else {
         loopStatus.textContent = '未設定';
       }
+      // 桌面版收起「循環」時：沒有循環就整個藏起來（「未設定」沒有資訊量），有的話
+      // 留著範圍，一眼看得出影片正在跳回去
+      if (!IS_MOBILE_YT) {
+        const running = Boolean(seg) || state.loopA != null;
+        loopStatus.style.display = state.loopOpen || running ? '' : 'none';
+      }
+    }
+    const loopTools = document.getElementById('el-loop-tools');
+    if (loopTools) loopTools.style.display = state.loopOpen ? '' : 'none';
+    const loopBtn = document.getElementById('el-loop-btn');
+    if (loopBtn) {
+      loopBtn.classList.toggle('el-btn-open', state.loopOpen);
+      loopBtn.title = state.loopOpen
+        ? '收起循環工具（快捷鍵 G／A／B／E 收著也能用）'
+        : '展開循環工具：選段、A、B、清除（快捷鍵 G／A／B／E）';
     }
   }
 
