@@ -53,7 +53,7 @@ const HARNESS = `
   const calls = { hideGloss: 0, loadCues: 0, saveSettings: 0, toasts: [] };
   const state = {
     panelHidden: false, panelCollapsed: false,
-    workOpen: false, cues: [], pick: null,
+    workOpen: false, askOpen: true, cues: [], pick: null,
   };
   function saveSettings() { calls.saveSettings++; }
   function toast(msg) { calls.toasts.push(msg); }
@@ -70,6 +70,7 @@ const HARNESS = `
   function renderAsk() {}
   function updateUsageLabel() {}
   function cancelPick() {}
+  function applyAskLayout() {}
 `;
 
 const api = new Function(`
@@ -77,10 +78,11 @@ const api = new Function(`
   ${slice('function panelShown(open)', '  // 收合後的 EL 圓鈕')}
   ${slice('function togglePanel(show)', '  // 不管是「整體隱藏」')}
   ${slice('function toggleWorkspace(open)', '  // 當前播放位置對應的字幕句高亮')}
-  return { state, nodes, calls, togglePanel, toggleWorkspace, applyPanelVisibility };
+  ${slice('function setAskOpen(open)', '  function setAskSide(')}
+  return { state, nodes, calls, togglePanel, toggleWorkspace, setAskOpen, applyPanelVisibility };
 `)();
 
-const { state, nodes, calls, togglePanel, toggleWorkspace } = api;
+const { state, nodes, calls, togglePanel, toggleWorkspace, setAskOpen } = api;
 
 const shown = (id) => nodes[id].style.display !== 'none';
 const snapshot = () => ({
@@ -136,6 +138,26 @@ toggleWorkspace(true);
 check('兩半一起開', shown('el-sidebar') && shown('el-ask'), snapshot());
 toggleWorkspace(false);
 check('兩半一起關', !shown('el-sidebar') && !shown('el-ask'), snapshot());
+
+console.log('只收起提問那半：字幕留著，而且收起狀態要撐過整體隱藏與重開工作區');
+toggleWorkspace(true);
+setAskOpen(false);
+check('提問收起、字幕還在', shown('el-stack') && shown('el-sidebar') && !shown('el-ask'), snapshot());
+togglePanel();   // 隱藏
+togglePanel();   // 顯示
+check('整體顯示回來時提問不會被變出來', shown('el-sidebar') && !shown('el-ask'), snapshot());
+toggleWorkspace(false);
+toggleWorkspace(true);
+check('重開工作區也記得提問是收起的', shown('el-sidebar') && !shown('el-ask'), snapshot());
+
+console.log('工作區關著時叫回提問：整塊一起打開，不能只改到 state');
+toggleWorkspace(false);
+setAskOpen(true);
+check('工作區與提問都看得到', shown('el-stack') && shown('el-sidebar') && shown('el-ask'), snapshot());
+toggleWorkspace(false);
+togglePanel();   // 隱藏
+setAskOpen(true);
+check('整體隱藏中叫回提問也看得到', !state.panelHidden && shown('el-ask') && shown('el-stack'), snapshot());
 
 console.log(failed ? `\n${failed} 項失敗` : '\n全部通過');
 process.exit(failed ? 1 : 0);

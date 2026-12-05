@@ -372,6 +372,37 @@
 #el-stack > #el-split { order: 2; }
 #el-stack > #el-ask { order: 3; }
 
+/* AI 提問可以擺在字幕的上下左右（applyAskLayout 依 state.askSide 換 class）。
+   順序靠 order、方向靠 flex-direction —— 節點本身不搬，搬節點會讓捲動位置與
+   輸入框的游標跟著重設。 */
+#el-stack.el-ask-top > #el-ask,
+#el-stack.el-ask-left > #el-ask { order: 1; }
+#el-stack.el-ask-top > #el-sidebar,
+#el-stack.el-ask-left > #el-sidebar { order: 3; }
+#el-stack.el-ask-across { flex-direction: row; }
+/* 橫排時 flex item 預設不會窄於內容，少了 min-width: 0 長句子會把另一半擠出容器 */
+#el-stack.el-ask-across > #el-sidebar,
+#el-stack.el-ask-across > #el-ask { min-width: 0; }
+/* 並排時提問只分到一半寬，標題列塞不下就換行 —— 不換行的話被擠扁的是模型選單，
+   縮到只剩兩個字母，看不出選的是哪個（實測 300px 寬時只剩 39px） */
+#el-stack.el-ask-across .el-ask-header { flex-wrap: wrap; row-gap: 4px; }
+#el-stack.el-ask-across .el-ask-model { flex: 1 0 auto; }
+
+#el-stack.el-ask-across > #el-split {
+  width: 12px;
+  height: auto;
+  border-top: none;
+  border-bottom: none;
+  border-left: 1px solid rgba(255, 255, 255, 0.14);
+  border-right: 1px solid rgba(255, 255, 255, 0.14);
+  cursor: col-resize;
+}
+
+#el-stack.el-ask-across > #el-split .el-split-bar {
+  width: 3px;
+  height: 56px;
+}
+
 /* 底色調透之後，字直接疊在影片上：加一圈陰影，亮的場景才讀得到 */
 .el-see-through {
   text-shadow: 0 0 2px #000, 0 0 4px #000;
