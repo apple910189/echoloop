@@ -869,13 +869,39 @@ LRU 佇列移除，否則佇列裡會留一個指向空白的名字，白佔 60 
   縮放不套 —— 否則在全螢幕裡自己微調完，下一次 resize 又被拉回去
 - 「全螢幕」看的是瀏覽器視窗外框（`outerWidth/outerHeight`）等於螢幕大小（macOS 綠色鈕
   ／F11），不是視埠大小：全螢幕時滑到頂端叫出工具列會改變視埠高度，外框不變。
-  YouTube 自己的播放器全螢幕不算 —— 那時本來就只有播放器畫得出來
+  YouTube 播放器全螢幕（`document.fullscreenElement` 有值）也算，見下一節
 - 版面存在設定裡（`layouts`），會跟其他設定一起同步到雲端。不同螢幕的機器套用時
   座標會被夾回畫面內，不會跑丟
 
 驗證方式：`tools/` 沒有瀏覽器測試，這三個功能是在本機假 watch 頁（只有一個
 `#movie_player` 與假 timedtext）注入 `dist/echoloop.user.js`，用真的滑鼠拖曳驗的；
 全螢幕則是覆寫 `window.outerWidth/outerHeight` 再發 `resize` 模擬。
+
+#### YouTube 播放器全螢幕時也看得到（2026-12-05）
+
+瀏覽器進入全螢幕時**只畫被設成全螢幕的那個元素與它的子孫**，其餘一律不畫 —— z-index
+再高也沒用。EchoLoop 的視窗原本掛在 `body` 上，所以 YouTube 一按全螢幕就整個消失
+（v0.50.0 以前 README 記成「MVP 先不處理」的限制）。
+
+- 監聽 `fullscreenchange`：進入時把 `#el-panel`、`#el-stack`（分離的提問在它裡面，跟著走）、
+  `#el-mini`、`#el-gloss`、提示與對話框搬進 `document.fullscreenElement`，離開時搬回 `body`
+  （`remountFloating`）。**不寫死是哪個元素**，YouTube 改版換了全螢幕的對象也不會壞。
+  全螢幕的是 `<video>` 本身時放不進子節點，只能留在 body（YouTube 不會這樣做）
+- **新建的浮動節點一律掛到 `uiRoot()`，不要直接 `document.body.appendChild`**：否則
+  全螢幕中第一次出現的提示／詞義小卡／確認框會掛到看不見的地方。下載用的 `<a>` 與
+  檔案選擇的 `<input>` 不必（它們不顯示）
+- 這裡**躲不掉搬節點**（上面「分離」那節說的「不搬節點」在這裡不成立），搬節點會把
+  捲動位置歸零、輸入框失去焦點與游標。所以搬之前把所有捲過的子孫的 `scrollTop`、
+  有焦點的輸入框與選取範圍記下來，搬完還原
+- 全螢幕沒有 YouTube 頂欄，貼齊右側的工作區從 0 開始、佔滿高度（`:fullscreen > #el-stack`）
+- 「記住版面」的全螢幕判斷本來就把 `document.fullscreenElement` 算進去，所以存一組
+  ⛶ 版面之後，進出播放器全螢幕會自動套用
+
+驗證：內建瀏覽器的 `requestFullscreen()` 永遠不 resolve（用真的滑鼠點也一樣），測不了
+真的全螢幕。改成覆寫 `document.fullscreenElement` 為假頁的 `<ytd-app>` 再發
+`fullscreenchange`：進出兩個方向，視窗與提示的父節點都換對了，字幕捲動位置（300）、
+問到一半的輸入框文字、選取範圍（4–9）與焦點都原封不動。**還沒在真的 YouTube 全螢幕下
+看過**（疊在影片上的層級、能不能點到）。
 
 ### 底色透明度（2026-12-05）
 
@@ -1227,7 +1253,7 @@ You can look up a word, but you cannot look up a sound you did not hear. So I ch
   使用者點圖示那一下才有效，沒有點擊手勢就注入不了）
 - SPA 導航：監聽 `yt-navigate-finish` 重新初始化，切影片後字幕軌會重抓
 - 設定（速度、跳轉秒數、側欄開關、面板位置/尺寸/顯示/收合、圓鈕位置、字幕欄寬度與浮動視窗位置尺寸）存 youtube.com 的 `localStorage`，跨影片保留
-- 限制：速度由 EchoLoop 接管後，YouTube 原生速度選單會被覆寫；全螢幕時面板/側欄不可見（MVP 先不處理）；Shorts 頁不啟用
+- 限制：速度由 EchoLoop 接管後，YouTube 原生速度選單會被覆寫；全螢幕時面板/側欄不可見（v0.51.0 解決，見「YouTube 播放器全螢幕時也看得到」）；Shorts 頁不啟用
 
 ## 手機端最終路線：iOS App（WKWebView 殼，2026-07-30）
 
