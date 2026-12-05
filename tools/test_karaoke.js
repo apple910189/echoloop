@@ -26,7 +26,8 @@ const state = { cues: [] };
 const { parseTimedtext, karaokeTimes } = new Function('state', `
     ${slice('function clamp(', 'function getVideo()')}
     ${slice('function parseJson3(', 'function getVideoId()')}
-    ${slice('const WORD_RE', '\n', )}
+    ${slice('const WORD_RE', '\n  // 字幕切 span 用')}
+    ${slice('const TOKEN_RE', '\n  const NUM_RE')}
     ${slice('function normalizeWord(', '// 保守的原形還原')}
     ${slice('const KARA_SLACK', 'const kara =')}
     return { parseTimedtext, karaokeTimes };
@@ -40,10 +41,11 @@ function check(name, cond, extra) {
 }
 const near = (a, b) => Math.abs(a - b) < 1e-6;
 
-// 模擬 tokenizeRow 切出來的 span（只用到 dataset.w / dataset.p）
-const WORD_RE = /[A-Za-zÀ-ÖØ-öø-ÿ]+(?:['’‑-][A-Za-zÀ-ÖØ-öø-ÿ]+)*/g;
+// 模擬 tokenizeRow 切出來的 span（只用到 dataset.w / dataset.p），用的是 content.js 本體的 TOKEN_RE
+const TOKEN_RE = new Function(`${slice('const WORD_RE', '\n  // 字幕切 span 用')}
+  ${slice('const TOKEN_RE', '\n  const NUM_RE')}; return TOKEN_RE;`)();
 function spansOf(text) {
-  return Array.from(text.matchAll(WORD_RE), m => ({
+  return Array.from(text.matchAll(TOKEN_RE), m => ({
     dataset: { w: m[0].toLowerCase().replace(/’/g, "'"), p: String(m.index) },
   }));
 }
@@ -66,15 +68,30 @@ const asr = {
 state.cues = parseTimedtext(asr);
 const w = state.cues.words;
 check('逐字時間 = tStartMs + tOffsetMs',
-  w.length === 8 && near(w[0].t, 10) && near(w[1].t, 10.3) && near(w[5].t, 11) && near(w[6].t, 11.5),
+  w.length === 9 && near(w[0].t, 10) && near(w[1].t, 10.3) && near(w[5].t, 11) && near(w[6].t, 11.5),
   w);
-check('數字不算字（tokenizeRow 也不會切出 span）', !w.some(x => /\d/.test(x.w)));
+check('數字也有自己的時間', w.some(x => x.w === '2026' && near(x.t, 11.9)), w);
 
 const cue = state.cues[0];
 const sp = spansOf(cue.text);
 const times = karaokeTimes(cue, sp);
-check('句子裡每個字都對到真的時間',
-  times.length === 8 && near(times[1], 10.3) && near(times[3], 10.6) && near(times[7], 12.7), { text: cue.text, times });
+check('句子裡每個字（含數字）都對到真的時間',
+  times.length === 9 && near(times[1], 10.3) && near(times[3], 10.6) && near(times[7], 11.9) && near(times[8], 12.7),
+  { text: cue.text, times });
+
+console.log('講到數字時不能卡在前一個字（v0.47.0 的 bug）');
+// "… Congress in 2027 because I feel …"：2027 以前沒有 span，念 2027 的那段時間
+// 高亮一直停在 in，直到 because 才往下跑
+state.cues = parseTimedtext({ events: [{ tStartMs: 0, dDurationMs: 3000, segs: [
+  { utf8: 'in' }, { utf8: ' 2027', tOffsetMs: 200 }, { utf8: ' because', tOffsetMs: 1100 },
+] }] });
+const sp5 = spansOf(state.cues[0].text);
+const t5 = karaokeTimes(state.cues[0], sp5);
+const nowAt = t => { let n = 0; while (n < t5.length && t5[n] <= t) n++; return sp5[n - 1].dataset.w; };
+check('2027 有自己的 span', sp5.map(x => x.dataset.w).join(' ') === 'in 2027 because', sp5);
+check('念 2027 的時候高亮在 2027 上', nowAt(0.5) === '2027' && nowAt(1.0) === '2027', t5);
+check('之後照常往下走', nowAt(0.1) === 'in' && nowAt(1.2) === 'because', t5);
+state.cues = parseTimedtext(asr);   // 還原給下面幾項用
 
 console.log('對不上的字');
 // 字幕軌被換過、或 ASR 跟顯示的字差一個：該字退回內插，後面的字要接得回去

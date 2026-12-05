@@ -1216,6 +1216,11 @@
   // 只處理拉丁字母。撇號與連字號只能出現在字中間，這樣 "don't"、"well-known"
   // 是一個字，而句尾的 "word." 不會把句點吃進來。
   const WORD_RE = /[A-Za-zÀ-ÖØ-öø-ÿ]+(?:['’‑-][A-Za-zÀ-ÖØ-öø-ÿ]+)*/g;
+  // 字幕切 span 用：單字之外再加數字（2027、1,000、3.5、10:30、50%）。數字不查詞義
+  // （標成 el-w-skip），但要有 span —— 逐字高亮沒有 span 可亮，講到數字時高亮
+  // 就會卡在前一個字，看起來像在等那個數字念完。
+  const TOKEN_RE = new RegExp(`${WORD_RE.source}|\\d+(?:[.,:]\\d+)*%?`, 'g');
+  const NUM_RE = /^\d/;
   const MIN_LEMMA_LEN = 3;
   const HOVER_DELAY_MS = 250;      // 停留多久才算「真的想查這個字」
   const GLOSS_CHUNK = 120;         // 每次請求最多幾個生字
@@ -2991,11 +2996,11 @@
     const text = node.textContent;
     const frag = document.createDocumentFragment();
     let last = 0;
-    for (const m of text.matchAll(WORD_RE)) {
+    for (const m of text.matchAll(TOKEN_RE)) {
       if (m.index > last) frag.appendChild(document.createTextNode(text.slice(last, m.index)));
       const word = m[0];
       const key = normalizeWord(word);
-      const skip = STOPWORDS.has(key);
+      const skip = STOPWORDS.has(key) || NUM_RE.test(word);
       const span = el('span', skip ? 'el-w el-w-skip' : 'el-w', word);
       span.dataset.w = key;
       span.dataset.p = String(m.index);   // 句中的字元位置，選段時換算成時間
@@ -3688,7 +3693,7 @@
         // 不然每個字都被往後推一截
         const lead = text.length - text.trimStart().length;
         const span = Math.max(1, text.length - lead);
-        for (const m of text.matchAll(WORD_RE)) {
+        for (const m of text.matchAll(TOKEN_RE)) {
           const frac = (m.index - lead) / span;
           out.push({ t: segStart + (segEnd - segStart) * frac, w: normalizeWord(m[0]) });
         }

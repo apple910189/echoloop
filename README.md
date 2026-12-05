@@ -1049,6 +1049,10 @@ You can look up a word, but you cannot look up a sound you did not hear. So I ch
   往後最多找 4 個字；對不上的字在**前後兩個對上的字之間**內插，不在整句範圍內插
   （整句內插算出來可能比下一個字的真實時間還晚，把它也一起拖慢 —— 測試抓到過）
 - **ASR 片段前面有空白**（`" saw"`），算字元位置時要先扣掉，不然每個字都晚一截
+- **數字也要有 span**（v0.47.0 漏掉）：切 span 原本只用 `WORD_RE`（純字母），`2027`
+  沒有 span 也沒有時間，念數字的那段高亮一直停在前一個字，看起來像「等數字念完才
+  往下跑」。現在 `tokenizeRow` 與逐字時間都改用 `TOKEN_RE`（單字 + 數字，含
+  `1,000` `3.5` `10:30` `50%`），數字標成 `el-w-skip`，不觸發詞義查詢
 - timeupdate 只有 ~4Hz，一個字常不到 250ms，所以播放中改用 `requestAnimationFrame`，
   暫停就停；只換 color / background，不動字重，免得整行重新折行
 
