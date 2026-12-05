@@ -1734,3 +1734,12 @@
   border-color: #3ea6ff;
   color: #3ea6ff;
 }
+
+/* ---------- YouTube 播放器全螢幕 ---------- */
+
+/* 全螢幕時視窗被搬進全螢幕元素（remountFloating）。那裡沒有 YouTube 的頂欄，
+   貼齊右側的工作區從最上面開始、佔滿整個高度，不必空出 56px */
+:fullscreen > #el-stack:not(.el-floating) {
+  top: 0;
+  height: 100vh;
+}

@@ -265,7 +265,7 @@
   function toast(msg) {
     if (!toastNode) {
       toastNode = el('div', 'el-toast');
-      document.body.appendChild(toastNode);
+      uiRoot().appendChild(toastNode);
     }
     toastNode.textContent = msg;
     toastNode.classList.add('el-toast-show');
@@ -298,7 +298,7 @@
       ta.value = text;
       ta.setAttribute('readonly', '');
       ta.style.cssText = 'position:fixed;top:-1000px;left:0;opacity:0';
-      document.body.appendChild(ta);
+      uiRoot().appendChild(ta);   // 全螢幕時 body 底下的節點拿不到焦點，select 會落空
       ta.select();
       const ok = document.execCommand('copy');
       ta.remove();
@@ -381,7 +381,7 @@
       window.addEventListener('keydown', onKey, true);
 
       openModals++;
-      document.body.appendChild(mask);
+      uiRoot().appendChild(mask);
       // 焦點預設落在「取消」：這是不可逆又會花錢的操作，
       // 順手一個 Enter 不該把東西刪掉
       cancelBtn.focus();
@@ -3258,7 +3258,7 @@
     if (!node) {
       node = el('div', 'el-gloss');
       node.id = 'el-gloss';
-      document.body.appendChild(node);
+      uiRoot().appendChild(node);
     }
     return node;
   }
@@ -3323,7 +3323,7 @@
     grip.addEventListener('pointerdown', (e) => onGripDown(e, stack));
     stack.appendChild(grip);
 
-    document.body.appendChild(stack);
+    uiRoot().appendChild(stack);
     applyDockedWidth(stack);
     // 浮動之後四個角都能拉；貼齊右側時 guard 擋掉（那時寬度走左緣把手）
     makeResizable(stack, {
@@ -5042,7 +5042,7 @@
   // 調比例。視覺順序用 CSS order 定死，不看 append 的先後 —— 三個視窗的建立時機
   // 不一定（換影片只重建字幕、面板重建時提問視窗可能還不存在）。
   function mobileHost() {
-    if (!IS_MOBILE_YT) return document.body;
+    if (!IS_MOBILE_YT) return uiRoot();
     let dock = document.getElementById('el-dock');
     if (!dock) {
       dock = el('div', 'el-dock');
@@ -5822,6 +5822,69 @@
     window.addEventListener('pointerup', onUp);
   }
 
+  // ---------- YouTube 播放器全螢幕 ----------
+  //
+  // 瀏覽器進入全螢幕時只畫「被設成全螢幕的那個元素」與它的子孫，其餘一律不畫 ——
+  // z-index 再高也沒用。YouTube 的全螢幕元素是它自己的容器，EchoLoop 的視窗本來
+  // 掛在 body 上，所以全螢幕時整個消失。解法是進入時把視窗搬進全螢幕元素、離開時
+  // 搬回 body。不寫死是哪個元素，直接問 document.fullscreenElement：YouTube 改版
+  // 換了全螢幕的對象也不會壞。
+  //
+  // 新建的浮動節點（提示、詞義小卡、對話框……）一律掛到 uiRoot()，不直接掛 body，
+  // 否則全螢幕中第一次出現的那一個會掛到看不見的地方。
+  function uiRoot() {
+    if (IS_MOBILE_YT) return document.body;
+    const fs = document.fullscreenElement || document.webkitFullscreenElement;
+    // 全螢幕的是 <video> 本身時放不進子節點（替換元素不畫子孫），只能留在 body
+    if (fs && fs.tagName !== 'VIDEO' && fs.tagName !== 'IFRAME') return fs;
+    return document.body;
+  }
+
+  const FLOAT_IDS = ['el-panel', 'el-stack', 'el-mini', 'el-gloss'];
+
+  // 搬節點會把裡面的捲動位置歸零、輸入框失去焦點與游標（README 說「不搬節點」的
+  // 理由就是這個）。這裡躲不掉，所以搬之前記下、搬完還原：字幕捲到哪、提問問到
+  // 一半的游標，進出全螢幕都要原封不動。
+  function remountFloating() {
+    if (IS_MOBILE_YT) return;
+    const root = uiRoot();
+    const nodes = FLOAT_IDS.map(id => document.getElementById(id));
+    nodes.push(toastNode, ...document.querySelectorAll('.el-modal-mask'));
+    const moving = nodes.filter(n => n && n.parentNode !== root);
+    if (!moving.length) return;
+    const scrolls = [];
+    for (const n of moving) {
+      for (const c of [n, ...n.querySelectorAll('*')]) {
+        if (c.scrollTop || c.scrollLeft) scrolls.push([c, c.scrollTop, c.scrollLeft]);
+      }
+    }
+    const active = document.activeElement;
+    const hadFocus = active && moving.some(n => n.contains(active));
+    const range = hadFocus && typeof active.selectionStart === 'number'
+      ? [active.selectionStart, active.selectionEnd] : null;
+    for (const n of moving) root.appendChild(n);
+    for (const [c, top, left] of scrolls) { c.scrollTop = top; c.scrollLeft = left; }
+    if (hadFocus) {
+      active.focus({ preventScroll: true });
+      if (range) active.setSelectionRange(range[0], range[1]);
+    }
+  }
+
+  function onFullscreenChange() {
+    remountFloating();
+    // 視埠大小在這一刻已經是新的了：馬上重夾一次，不必等 resize 的 200ms 延遲
+    // （那段時間裡視窗可能停在畫面外）。版面的自動套用仍交給 resize 那條路。
+    const panel = document.getElementById('el-panel');
+    if (panel && panel.style.display !== 'none') {
+      applyPanelWidthLimit(panel);
+      applyPanelBox(panel);
+    }
+    const stack = document.getElementById('el-stack');
+    if (stack && stack.classList.contains('el-floating')) applyStackBox(stack);
+    applyAskFloat();
+    updateMini();
+  }
+
   // 停用/啟用整個外掛。停用時所有行為回到 YouTube 原生；設定保留，重新啟用即恢復。
   function setEnabled(on) {
     if (state.enabled === on) return;
@@ -5985,7 +6048,7 @@
           saveSettings();
         },
       });
-      document.body.appendChild(mini);
+      uiRoot().appendChild(mini);
       applyUiAlpha();
     }
     const pos = clampPos(state.miniPos || { left: window.innerWidth - MINI_SIZE - 12, top: 80 }, MINI_SIZE);
@@ -6267,6 +6330,10 @@
     }, 200);
   });
   lastFullscreen = isFullscreenish();
+  if (!IS_MOBILE_YT) {
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', onFullscreenChange);
+  }
   if (IS_MOBILE_YT) {
     // iOS Safari 轉向時不一定會發 resize，發的時候量到的還是舊尺寸 —— 延一拍再算
     window.addEventListener('orientationchange', () => setTimeout(layoutMobileDock, 300));
