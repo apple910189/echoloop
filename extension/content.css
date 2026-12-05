@@ -210,7 +210,7 @@
   width: 34px;
   height: 34px;
   border-radius: 50%;
-  background: rgba(20, 20, 20, 0.92);
+  background: rgba(20, 20, 20, calc(0.92 * var(--el-alpha, 1)));
   color: #3ea6ff;
   border: 1px solid rgba(255, 255, 255, 0.25);
   font-family: "Roboto", "Noto Sans TC", sans-serif;
@@ -223,7 +223,7 @@
 }
 
 .el-mini:hover {
-  background: rgba(40, 40, 40, 0.95);
+  background: rgba(40, 40, 40, calc(0.95 * var(--el-alpha, 1)));
 }
 
 /* 停用狀態的浮球：變灰，作為重新啟用入口 */
@@ -246,7 +246,7 @@
 }
 
 .el-btn {
-  background: #333;
+  background: rgba(51, 51, 51, var(--el-alpha, 1));
   color: #eee;
   border: 1px solid #555;
   border-radius: 4px;
@@ -257,13 +257,13 @@
 }
 
 .el-btn:hover {
-  background: #484848;
+  background: rgba(72, 72, 72, var(--el-alpha, 1));
 }
 
 /* 進行中的模式鈕（目前只有「選段」）：點下去到選完之間都亮著 */
 .el-btn-on,
 .el-btn-on:hover {
-  background: #3ea6ff;
+  background: rgba(62, 166, 255, var(--el-alpha, 1));
   border-color: #3ea6ff;
   color: #111;
 }
@@ -276,7 +276,7 @@
 
 .el-sec-input {
   width: 44px;
-  background: #222;
+  background: rgba(34, 34, 34, var(--el-alpha, 1));
   color: #eee;
   border: 1px solid #555;
   border-radius: 4px;
@@ -403,6 +403,9 @@
   height: 56px;
 }
 
+/* 按鈕、輸入框、下拉選單的底色也乘上 --el-alpha（見各自的規則）：只透外框的話，
+   一排實心的灰按鈕照樣擋住後面的畫面。詞義小卡、選段清單、對話框不跟著透 ——
+   它們是疊在字幕上面的，透了會跟底下的字混在一起。 */
 /* 底色調透之後，字直接疊在影片上：加一圈陰影，亮的場景才讀得到 */
 .el-see-through {
   text-shadow: 0 0 2px #000, 0 0 4px #000;
@@ -480,7 +483,7 @@
   flex: 0 1 auto;
   max-width: 10em;
   min-width: 0;
-  background: #222;
+  background: rgba(34, 34, 34, var(--el-alpha, 1));
   color: #eee;
   border: 1px solid #555;
   border-radius: 4px;
@@ -497,7 +500,7 @@
 .el-track-select {
   flex: 1;
   min-width: 0;
-  background: #222;
+  background: rgba(34, 34, 34, var(--el-alpha, 1));
   color: #eee;
   border: 1px solid #555;
   border-radius: 4px;
@@ -853,7 +856,7 @@
 }
 
 .el-btn-sm:disabled:hover {
-  background: #333;
+  background: rgba(51, 51, 51, var(--el-alpha, 1));
 }
 
 /* 破壞性但不常用的動作（清除譯文）：平常低調到幾乎看不見，滑上去才紅起來。
@@ -865,7 +868,7 @@
 }
 
 .el-btn-quiet:hover:not(:disabled) {
-  background: #4a2626;
+  background: rgba(74, 38, 38, var(--el-alpha, 1));
   border-color: #8a4444;
   color: #ffb4b4;
 }
@@ -1322,7 +1325,7 @@
 .el-ask-model {
   flex: 1;
   min-width: 0;
-  background: #222;
+  background: rgba(34, 34, 34, var(--el-alpha, 1));
   color: #eee;
   border: 1px solid #555;
   border-radius: 4px;
@@ -1466,7 +1469,7 @@
   flex: 1;
   min-width: 0;
   resize: none;
-  background: #222;
+  background: rgba(34, 34, 34, var(--el-alpha, 1));
   color: #eee;
   border: 1px solid #555;
   border-radius: 4px;
@@ -1547,17 +1550,17 @@
   flex: none;
   border-radius: 8px;
   margin-bottom: 6px;
-  background: #2a2a2a;
+  background: rgba(42, 42, 42, var(--el-alpha, 1));
   overflow: hidden;
 }
 
 .el-ask-hist-item:hover {
-  background: #303030;
+  background: rgba(48, 48, 48, var(--el-alpha, 1));
 }
 
 .el-ask-hist-open,
 .el-ask-hist-open:hover {
-  background: #262626;
+  background: rgba(38, 38, 38, var(--el-alpha, 1));
   outline: 1px solid #3a3a3a;
 }
 

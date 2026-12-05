@@ -5120,7 +5120,7 @@
   // 手機版不調：dock 貼滿整個寬度，刻意不讓底下的頁面透出來。
   function applyUiAlpha() {
     if (IS_MOBILE_YT) return;
-    for (const id of ['el-panel', 'el-stack']) {
+    for (const id of ['el-panel', 'el-stack', 'el-mini']) {
       const node = document.getElementById(id);
       if (!node) continue;
       node.style.setProperty('--el-alpha', String(state.uiAlpha));
@@ -5568,6 +5568,7 @@
         },
       });
       document.body.appendChild(mini);
+      applyUiAlpha();
     }
     const pos = clampPos(state.miniPos || { left: window.innerWidth - MINI_SIZE - 12, top: 80 }, MINI_SIZE);
     mini.style.left = `${pos.left}px`;
