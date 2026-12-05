@@ -3315,6 +3315,33 @@
   const STACK_MIN_W = 260;
   const STACK_MIN_H = 260;
 
+  // 浮動工作區能拉到多矮。提問跟字幕分同一個容器（黏著、開著）時維持 STACK_MIN_H ——
+  // 上下排時字幕只分到 splitRatio（至少 1/4），容器再矮兩邊都不能用；左右排時提問
+  // 也跟著一樣矮。提問分離或收起時容器裡只剩字幕，就讓它矮到只剩**一行字**：
+  // 字幕欄上方露出的每一列（標題列、工具列、精簡細條、選段列……）＋ 清單
+  // 上緣 ＋ 一句的上緣 padding ＋ 一行的行高。下緣的 padding 不算：算進去的話，同一句
+  // 換到第二行的字會從那幾 px 露出半截。量的是當下的樣子，所以精簡模式、字級都算得對。
+  function stackMinHeight() {
+    const sidebar = document.getElementById('el-sidebar');
+    const askShares = state.askOpen && !askIsDetached();
+    if (!sidebar || askShares) return STACK_MIN_H;
+    const list = document.getElementById('el-cue-list');
+    let h = 2 * STACK_BORDER_PX;
+    for (const c of sidebar.children) {
+      if (c === list || c.classList.contains('el-rz')) continue;
+      h += c.offsetHeight;   // 藏起來的是 0
+    }
+    if (list) {
+      const ls = getComputedStyle(list);
+      h += parseFloat(ls.paddingTop);
+      const cue = list.querySelector('.el-cue');
+      const cs = getComputedStyle(cue || list);
+      const lineH = parseFloat(cs.lineHeight) || state.textSize * 1.45;
+      h += (cue ? parseFloat(cs.paddingTop) : 0) + lineH;
+    }
+    return Math.ceil(h);
+  }
+
   // 字幕與提問掛在哪裡：手機版是底部 dock，桌面版是右側工作區
   function workHost() {
     if (IS_MOBILE_YT) return mobileHost();
@@ -3335,7 +3362,7 @@
     // 浮動之後四個角都能拉；貼齊右側時 guard 擋掉（那時寬度走左緣把手）
     makeResizable(stack, {
       minW: STACK_MIN_W,
-      minH: STACK_MIN_H,
+      minH: stackMinHeight,
       guard: (node) => node.classList.contains('el-floating'),
       onDone: saveStackBox,
     });
@@ -3721,7 +3748,9 @@
         const row = listNode.querySelector(`.el-cue[data-index="${idx}"]`);
         if (row) {
           row.classList.add('el-cue-active');
-          if (state.autoScroll) row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          // 字幕欄被壓到只剩一兩行時置中會把句子切成上下各半，改成對齊句首
+          const tight = listNode.clientHeight < row.offsetHeight * 1.5;
+          if (state.autoScroll) row.scrollIntoView({ block: tight ? 'start' : 'center', behavior: 'smooth' });
         }
       }
     }
@@ -5833,6 +5862,9 @@
     if (e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();   // 把手可能疊在標題列上，別讓拖曳也一起啟動
+    // 下限可以是函式：工作區的最小高度要看當下字幕欄露出幾列、提問在不在裡面
+    if (typeof minW === 'function') minW = minW(node);
+    if (typeof minH === 'function') minH = minH(node);
     const r = node.getBoundingClientRect();
     const start = { left: r.left, top: r.top, width: r.width, height: r.height };
     const min = { w: minW, h: minH };
