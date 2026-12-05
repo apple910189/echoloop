@@ -134,6 +134,7 @@
   }
 
   function saveSettings() {
+    recordLayout();   // 版面隨時記：每次存設定都把當下的擺法寫進目前模式那一組
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify({
         enabled: state.enabled,
@@ -4963,14 +4964,6 @@
       el('span', 'el-label', 'AI'), ...sizeCtl('askTextSize', 'AI 提問', 'ask'),
     );
 
-    // 版面：一顆鈕，依當下是不是全螢幕存進對應的那一組（見 saveLayoutForMode）。
-    // 字跟著模式變（記錄1／記錄2），套用則全自動，進出全螢幕的那一下發生
-    const layoutRow = el('div', 'el-row');
-    const layoutSave = el('button', 'el-btn el-btn-sm', '記錄1');
-    layoutSave.id = 'el-layout-save';
-    layoutSave.addEventListener('click', saveLayoutForMode);
-    layoutRow.append(el('span', 'el-label', '版面'), layoutSave);
-
     // 詞義列
     const glossRow = el('div', 'el-row');
     const glossLabel = el('label', 'el-scroll-label');
@@ -5083,7 +5076,7 @@
     body.append(speedRow);
     if (!IS_MOBILE_YT) body.append(seekRow);   // 手機版併進速度那一列了
     body.append(loopRow);
-    if (!IS_MOBILE_YT) body.append(subRow, alphaRow, layoutRow);    // 手機版這兩顆搬到標題列了；透明度與版面只在桌面版
+    if (!IS_MOBILE_YT) body.append(subRow, alphaRow);    // 手機版這顆搬到標題列了；透明度與字級只在桌面版
     body.append(more);
     panel.append(header, body);
     if (!IS_MOBILE_YT) panel.append(btns);
@@ -5118,7 +5111,6 @@
     }
     updateMoreSection();
     updatePanel();
-    updateLayoutButtons();
     applyUiAlpha();
     applyPanelVisibility();
   }
@@ -5544,23 +5536,22 @@
       && Math.abs(window.outerHeight - sc.height) <= 2;
   }
 
-  function snapshotLayout() {
-    // 拖完、拉完都會存，這裡只補「浮動中的容器」與「分離的提問」各量一次保險。
-    // 不補主面板的尺寸：沒拉過角的面板是自動大小，量了就變成寫死的尺寸。
-    saveStackBox();
-    saveAskBox();
+  // 純粹抄 state，不量 DOM：它在 saveSettings 裡跑，量 DOM 的那幾支（saveStackBox…）
+  // 自己又會呼叫 saveSettings。各視窗拖完、拉完本來就會把位置寫回 state
+  function snapshotLayout(fs) {
     const snap = {
       view: { width: window.innerWidth, height: window.innerHeight },
-      fs: isFullscreenish(),
+      fs,
       savedAt: Date.now(),
     };
     for (const k of LAYOUT_FIELDS) snap[k] = state[k] == null ? null : JSON.parse(JSON.stringify(state[k]));
     return snap;
   }
 
-  // 每個欄位各自檢查：舊版或雲端來的版面可能缺欄位，缺的就維持現狀
-  function applyLayout(l) {
-    if (!isLayout(l)) return;
+  // 每個欄位各自檢查：舊版或雲端來的版面可能缺欄位，缺的就維持現狀。
+  // 只改 state、不碰 DOM：開頁時視窗還沒建，只能先把 state 換成這個模式的擺法
+  function setLayoutState(l) {
+    if (!isLayout(l)) return false;
     const has = (k) => Object.prototype.hasOwnProperty.call(l, k);
     if (has('panelPos')) state.panelPos = isPoint(l.panelPos) ? l.panelPos : null;
     if (has('panelSize')) state.panelSize = isSize(l.panelSize) ? l.panelSize : null;
@@ -5583,6 +5574,11 @@
     // 分開之前存的版面只有 textSize，那時它也管提問
     const askSize = typeof l.askTextSize === 'number' ? l.askTextSize : l.textSize;
     if (typeof askSize === 'number') state.askTextSize = clamp(Math.round(askSize), TEXT_SIZE_MIN, TEXT_SIZE_MAX);
+    return true;
+  }
+
+  function applyLayout(l) {
+    if (!setLayoutState(l)) return;
     saveSettings();
     applyUiAlpha();   // 透明度與字級（字級改了高度跟著變，要排在下面重擺之前）
 
@@ -5608,46 +5604,52 @@
     updateMini();
   }
 
-  // 版面一律依「現在是不是全螢幕」歸位：一般視窗存第 1 組、全螢幕存第 2 組。
-  // v0.50–0.52 是 1／2 兩顆鈕自己挑格子存、再點一下套用；實際上只有「一般一組、
-  // 全螢幕一組」這種用法，而挑錯格子的話自動套用就套錯，所以改成不用挑。
-  function saveLayoutForMode() {
-    const snap = snapshotLayout();
-    const i = snap.fs ? 1 : 0;
-    state.layouts = state.layouts.map((l, j) => (j === i ? snap : l));
-    saveSettings();
-    toast(`已記錄版面 ${i + 1}（${snap.fs ? '全螢幕' : '一般視窗'}）：之後${snap.fs ? '進入' : '離開'}全螢幕會自動套用`);
-    updateLayoutButtons();
+  // 版面隨時記（v0.55.0 起，沒有「記錄」鈕了）：每次 saveSettings 都把當下的擺法寫進
+  // 「目前模式」那一組（layoutMode：0 一般、1 全螢幕），進出全螢幕時換成另一組。
+  //
+  // 難處在換模式的那一瞬間。視埠一變，各處會先把視窗夾進新邊界、量了又存（圓鈕被夾回
+  // 畫面內、容器的 ResizeObserver……），那時 layoutMode 還是舊的 —— 不擋的話，夾過的
+  // 舊擺法會蓋掉舊模式那一組，而且這些存檔可能早於 autoApplyLayout 判斷出模式變了。
+  // 所以 resize／fullscreenchange 一來就先凍結記錄，安靜 1.5 秒才解凍並補記一次；
+  // autoApplyLayout 跑在 200ms 的 resize 延遲之後，一定落在凍結期間內。
+  let layoutMode = null;   // null：還沒初始化，什麼都不記
+  let layoutFrozen = false;
+  let layoutFreezeTimer = null;
+
+  function recordLayout() {
+    if (IS_MOBILE_YT || layoutMode == null || layoutFrozen) return;
+    const snap = snapshotLayout(layoutMode === 1);
+    state.layouts = state.layouts.map((l, j) => (j === layoutMode ? snap : l));
   }
 
-  function updateLayoutButtons() {
-    const btn = document.getElementById('el-layout-save');
-    if (!btn) return;
-    const fs = isFullscreenish();
-    const i = fs ? 1 : 0;
-    const l = state.layouts[i];
-    btn.textContent = `記錄${i + 1}`;
-    btn.classList.toggle('el-btn-quiet', !l);
-    const mode = fs ? '全螢幕' : '一般視窗';
-    btn.title = l
-      ? `把目前所有視窗的位置、大小、透明度與字級存成${mode}版面（覆寫已存的那組）。`
-        + `${fs ? '進入' : '離開'}全螢幕時會自動套用`
-      : `把目前所有視窗的位置、大小、透明度與字級存成${mode}版面。`
-        + `之後${fs ? '進入' : '離開'}全螢幕時會自動套用`;
+  function freezeLayoutRecord() {
+    layoutFrozen = true;
+    clearTimeout(layoutFreezeTimer);
+    layoutFreezeTimer = setTimeout(() => {
+      layoutFrozen = false;
+      saveSettings();   // 解凍後補記一次：視窗縮放後被夾過的擺法就是這個模式「最後的配置」
+    }, 1500);
   }
 
-  // 進出全螢幕的那一下自動套用。只看「變了沒」：同一種狀態下的視窗縮放不套，
+  // 進出全螢幕的那一下自動套用另一組。只看「變了沒」：同一種狀態下的視窗縮放不套，
   // 否則使用者在全螢幕裡自己微調完，下一次 resize 又被拉回去。
-  let lastFullscreen = null;
   function autoApplyLayout() {
-    const fs = isFullscreenish();
-    updateLayoutButtons();   // 鈕上的字跟著模式換
-    if (lastFullscreen === null || fs === lastFullscreen) { lastFullscreen = fs; return; }
-    lastFullscreen = fs;
-    const l = state.layouts[fs ? 1 : 0];
-    if (!l) return;
+    const mode = isFullscreenish() ? 1 : 0;
+    if (layoutMode === null || mode === layoutMode) { layoutMode = mode; return; }
+    layoutMode = mode;
+    const l = state.layouts[mode];
+    if (!l) return;   // 這個模式還沒有記錄：維持現狀，解凍後就記成它的第一組
     applyLayout(l);
-    toast(`${fs ? '進入' : '離開'}全螢幕：已套用版面 ${fs ? 2 : 1}`);
+    toast(`${mode ? '進入' : '離開'}全螢幕：已換成上次${mode ? '全螢幕' : '一般視窗'}的版面`);
+  }
+
+  // 開頁時：state 是上次離開時的擺法，可能是另一個模式的。先換成這個模式記下的那組
+  // （只改 state，視窗還沒建），之後才開始記錄
+  function initLayoutMode() {
+    if (IS_MOBILE_YT) return;
+    const mode = isFullscreenish() ? 1 : 0;
+    if (state.layouts[mode]) setLayoutState(state.layouts[mode]);
+    layoutMode = mode;
   }
 
   // 底色的不透明度（桌面版）。只調底色、不調整個節點的 opacity：整塊變透明的話
@@ -6031,7 +6033,9 @@
     if (stack && stack.classList.contains('el-floating')) applyStackBox(stack);
     applyAskFloat();
     updateMini();
-    updateLayoutButtons();
+    // 播放器全螢幕時瀏覽器視窗大小可能不變（本來就全螢幕），不會有 resize 來判斷模式
+    freezeLayoutRecord();
+    autoApplyLayout();
   }
 
   // 停用/啟用整個外掛。停用時所有行為回到 YouTube 原生；設定保留，重新啟用即恢復。
@@ -6493,7 +6497,9 @@
       autoApplyLayout();
     }, 200);
   });
-  lastFullscreen = isFullscreenish();
+  // 這一條不延遲：一有 resize 就先凍結版面記錄（理由見 recordLayout 上方）
+  window.addEventListener('resize', () => { if (!IS_MOBILE_YT) freezeLayoutRecord(); });
+  initLayoutMode();
   document.addEventListener('pointerdown', onPickOutside, true);
   if (!IS_MOBILE_YT) {
     document.addEventListener('fullscreenchange', onFullscreenChange);
