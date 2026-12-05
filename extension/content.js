@@ -57,6 +57,10 @@
     splitRatio: 0.5,      // 工作區裡字幕分到的高度（左右排時是寬度）比例，其餘給提問
     askOpen: true,        // 工作區裡的 AI 提問那半是否開著（關掉後字幕佔滿整塊）
     askSide: 'bottom',    // AI 提問在字幕的哪一側：bottom / top / left / right（桌面版）
+    askDetached: false,   // AI 提問從工作區分離成獨立浮動視窗（桌面版）
+    askPos: null,         // 分離後提問視窗的 {left, top, width, height}
+    subCompact: false,    // 精簡模式：字幕那半只留字幕列表，標題列與工具列收掉（桌面版）
+    layouts: [null, null],// 記住的兩組版面（見 snapshotLayout），各帶存下時是否全螢幕
     uiAlpha: 1,           // 面板與工作區底色的不透明度（桌面版），調低可以透出後面的影片
     mobileMore: false,    // 手機版面板的進階區（詞義／詞庫）是否展開
     panelHidden: false,   // 工具列圖示的整體隱藏（連 EL 圓鈕一起收掉）
@@ -94,6 +98,12 @@
       if (typeof s.mobileMore === 'boolean') state.mobileMore = s.mobileMore;
       if (typeof s.askOpen === 'boolean') state.askOpen = s.askOpen;
       if (ASK_SIDES.includes(s.askSide)) state.askSide = s.askSide;
+      if (typeof s.askDetached === 'boolean') state.askDetached = s.askDetached;
+      state.askPos = isBox(s.askPos) ? s.askPos : null;
+      if (typeof s.subCompact === 'boolean') state.subCompact = s.subCompact;
+      if (Array.isArray(s.layouts)) {
+        state.layouts = [0, 1].map(i => (isLayout(s.layouts[i]) ? s.layouts[i] : null));
+      }
       if (typeof s.uiAlpha === 'number') state.uiAlpha = clamp(s.uiAlpha, ALPHA_MIN, 1);
       if (typeof s.panelHidden === 'boolean') state.panelHidden = s.panelHidden;
       if (typeof s.panelCollapsed === 'boolean') state.panelCollapsed = s.panelCollapsed;
@@ -123,6 +133,10 @@
         mobileMore: state.mobileMore,
         askOpen: state.askOpen,
         askSide: state.askSide,
+        askDetached: state.askDetached,
+        askPos: state.askPos,
+        subCompact: state.subCompact,
+        layouts: state.layouts,
         uiAlpha: state.uiAlpha,
         panelHidden: state.panelHidden,
         panelCollapsed: state.panelCollapsed,
@@ -169,6 +183,16 @@
   function isSize(s) {
     return Boolean(s) && typeof s.width === 'number' && typeof s.height === 'number'
       && s.width > 0 && s.height > 0;
+  }
+
+  // 位置加尺寸都要有，缺一個就當沒設定（分離的提問視窗靠這四個值擺回去）
+  function isBox(b) {
+    return isPoint(b) && isSize(b);
+  }
+
+  // 記住的版面：至少要有存下時的視埠大小，其餘欄位套用時一個一個檢查
+  function isLayout(l) {
+    return Boolean(l) && typeof l === 'object' && isSize(l.view);
   }
 
   // ---------- 小工具 ----------
@@ -3363,7 +3387,18 @@
     askOpenBtn.title = '叫回 AI 提問';
     askOpenBtn.addEventListener('click', () => setAskOpen(true));
 
-    header.append(title, trackSelect, scrollLabel, askOpenBtn, closeBtn);
+    // 精簡模式：收掉這一列與下面的工具列，只留字幕。主面板的「精簡」鈕或雙擊
+    // 頂端那條細把手回來（見 setSubCompact）
+    const compactBtn = el('button', 'el-btn el-btn-sm el-btn-quiet', '精簡');
+    compactBtn.title = '只留字幕列表（主面板的「精簡」鈕或雙擊頂端細條回來）';
+    compactBtn.addEventListener('click', () => setSubCompact(true));
+    if (IS_MOBILE_YT) compactBtn.style.display = 'none';
+
+    header.append(title, trackSelect, scrollLabel, askOpenBtn, compactBtn, closeBtn);
+
+    // 精簡模式下標題列不見了，拖曳把手就是這一條細帶（平常藏起來）
+    const compactGrip = el('div', 'el-compact-grip');
+    compactGrip.title = '按住拖曳工作區；雙擊離開精簡模式';
 
     // 工具列：標題列已經很擠，全部翻譯與進度另起一列
     const tools = el('div', 'el-sidebar-tools');
@@ -3419,12 +3454,14 @@
     list.addEventListener('mouseleave', () => { cancelHover(); hideGloss(); });
     list.addEventListener('click', onCueListClickCapture, true);
 
-    sidebar.append(header, tools, pickHint, segList, list);
+    sidebar.append(compactGrip, header, tools, pickHint, segList, list);
     const host = workHost();
     host.appendChild(sidebar);
     if (!IS_MOBILE_YT) {
       // 拖的是整個工作區，把手是這一列標題（提問那半的標題列不拖，見 buildAskPanel）
       makeDraggable(host, header, { onGrab: floatStack, onDrop: saveStackBox });
+      makeDraggable(host, compactGrip, { onGrab: floatStack, onDrop: saveStackBox });
+      compactGrip.addEventListener('dblclick', () => setSubCompact(false));
       // 雙擊標題列回到貼齊右側的原樣 —— 拖遠了不必自己慢慢喬回去
       header.addEventListener('dblclick', (e) => {
         if (e.target.closest('button, select, input, label')) return;
@@ -4273,6 +4310,13 @@
     const askClose = el('button', 'el-btn el-btn-sm el-btn-quiet el-ask-close', '收起');
     askClose.title = '收起 AI 提問，字幕佔滿（字幕列的「AI」鈕或快捷鍵 H 叫回來）';
     askClose.addEventListener('click', () => setAskOpen(false));
+    // 分離／黏回：字跟著狀態換（applyAskFloat）。手機版的 dock 沒有地方擺第二個視窗
+    if (!IS_MOBILE_YT) {
+      const detachBtn = el('button', 'el-btn el-btn-sm el-btn-quiet', '分離');
+      detachBtn.id = 'el-ask-detach';
+      detachBtn.addEventListener('click', () => (state.askDetached ? dockAsk() : detachAsk()));
+      header.append(detachBtn);
+    }
     header.append(askClose);
 
     // 所選內容列：圈了什麼、涵蓋哪一段時間，以及重選／清空
@@ -4310,6 +4354,16 @@
 
     box.append(header, ctxBar, list, chips, form);
     workHost().appendChild(box);
+    if (!IS_MOBILE_YT) {
+      // 黏在字幕旁邊時這一列不是把手（理由見上），分離之後它才是
+      makeDraggable(box, header, { guard: askIsDetached, onDrop: saveAskBox });
+      makeResizable(box, {
+        minW: ASK_FLOAT_MIN_W,
+        minH: ASK_FLOAT_MIN_H,
+        guard: askIsDetached,
+        onDone: saveAskBox,
+      });
+    }
 
     box.style.display = panelShown(state.workOpen) && state.askOpen ? '' : 'none';
     applyAskLayout();
@@ -4747,9 +4801,15 @@
     const sideBtn = el('button', 'el-btn el-ask-side-btn');
     sideBtn.id = 'el-ask-side-btn';
     sideBtn.addEventListener('click', () => {
+      // 分離中這顆鈕不換位置，而是把提問黏回字幕（黏回原本那一側）
+      if (state.askDetached) { dockAsk(); return; }
       setAskSide(ASK_SIDES[(ASK_SIDES.indexOf(state.askSide) + 1) % ASK_SIDES.length]);
     });
-    subRow.append(workBtn, sideBtn);
+    const compactToggle = el('button', 'el-btn');
+    compactToggle.id = 'el-compact-btn';
+    compactToggle.textContent = '精簡';
+    compactToggle.addEventListener('click', () => setSubCompact(!state.subCompact));
+    subRow.append(workBtn, sideBtn, compactToggle);
 
     // 透明度列（桌面版）：滑到右邊是不透明，往左愈透，可以看到面板後面的影片
     const alphaRow = el('div', 'el-row');
@@ -4776,6 +4836,20 @@
     const alphaVal = el('span', 'el-gloss-usage el-alpha-val');
     alphaVal.id = 'el-alpha-val';
     alphaRow.append(el('span', 'el-label', '不透明'), alphaRange, alphaVal);
+
+    // 版面列：兩組記住的版面（見 applyLayout）。空的那格點一下就是存
+    const layoutRow = el('div', 'el-row');
+    const layoutBtns = [0, 1].map((i) => {
+      const b = el('button', 'el-btn el-btn-sm', String(i + 1));
+      b.id = `el-layout-${i + 1}`;
+      b.addEventListener('click', () => onLayoutSlot(i));
+      return b;
+    });
+    const layoutSave = el('button', 'el-btn el-btn-sm', '記錄');
+    layoutSave.id = 'el-layout-save';
+    layoutSave.title = '把目前所有視窗的位置與大小存起來：按這顆，再點 1 或 2';
+    layoutSave.addEventListener('click', toggleLayoutArm);
+    layoutRow.append(el('span', 'el-label', '版面'), ...layoutBtns, layoutSave);
 
     // 詞義列
     const glossRow = el('div', 'el-row');
@@ -4889,7 +4963,7 @@
     body.append(speedRow);
     if (!IS_MOBILE_YT) body.append(seekRow);   // 手機版併進速度那一列了
     body.append(loopRow);
-    if (!IS_MOBILE_YT) body.append(subRow, alphaRow);    // 手機版這兩顆搬到標題列了；透明度只在桌面版
+    if (!IS_MOBILE_YT) body.append(subRow, alphaRow, layoutRow);    // 手機版這兩顆搬到標題列了；透明度與版面只在桌面版
     body.append(more);
     panel.append(header, body);
     if (!IS_MOBILE_YT) panel.append(btns);
@@ -4924,6 +4998,7 @@
     }
     updateMoreSection();
     updatePanel();
+    updateLayoutButtons();
     applyUiAlpha();
     applyPanelVisibility();
   }
@@ -5040,7 +5115,8 @@
     const sidebar = document.getElementById('el-sidebar');
     const ask = document.getElementById('el-ask');
     const sideOn = sidebar && sidebar.style.display !== 'none';
-    const askOn = ask && ask.style.display !== 'none';
+    // 分離出去的提問是獨立視窗，不跟字幕分容器的長度
+    const askOn = ask && ask.style.display !== 'none' && !askIsDetached();
     const both = sideOn && askOn;
     if (sidebar) sidebar.style.flexGrow = String(both ? state.splitRatio : 1);
     if (ask) ask.style.flexGrow = String(both ? 1 - state.splitRatio : 1);
@@ -5052,18 +5128,31 @@
   function applyAskLayout() {
     const reopen = document.getElementById('el-ask-open-btn');
     if (reopen) reopen.style.display = state.askOpen ? 'none' : '';
+    const detached = askIsDetached();
     const sideBtn = document.getElementById('el-ask-side-btn');
     if (sideBtn) {
-      sideBtn.textContent = `AI ${ASK_SIDE_ARROW[state.askSide]}`;
-      // 提問那塊不在畫面上（工作區沒開、被整體隱藏、或提問收起）時換位置看不到任何
-      // 效果，而且量不到字幕、沒辦法照「字幕不動」的規則重算 —— 直接停用
-      const askShown = state.askOpen && panelShown(state.workOpen);
-      sideBtn.disabled = !askShown;
-      sideBtn.title = askShown
-        ? `AI 提問目前在字幕${ASK_SIDE_LABEL[state.askSide]}方，點一下換位置（下→右→上→左）`
-        : 'AI 提問沒有打開，打開後才能換位置';
+      sideBtn.classList.toggle('el-ask-side-detached', detached);
+      if (detached) {
+        // 分離中「換位置」沒有意義（提問不在字幕旁邊），這顆鈕改成「黏回去」
+        sideBtn.textContent = 'AI 黏回';
+        sideBtn.disabled = !panelShown(state.workOpen);
+        sideBtn.title = sideBtn.disabled
+          ? '工作區沒有打開'
+          : `AI 提問已分離，點一下黏回字幕${ASK_SIDE_LABEL[state.askSide]}方`;
+      } else {
+        sideBtn.textContent = `AI ${ASK_SIDE_ARROW[state.askSide]}`;
+        // 提問那塊不在畫面上（工作區沒開、被整體隱藏、或提問收起）時換位置看不到任何
+        // 效果，而且量不到字幕、沒辦法照「字幕不動」的規則重算 —— 直接停用
+        const askShown = state.askOpen && panelShown(state.workOpen);
+        sideBtn.disabled = !askShown;
+        sideBtn.title = askShown
+          ? `AI 提問目前在字幕${ASK_SIDE_LABEL[state.askSide]}方，點一下換位置（下→右→上→左）`
+          : 'AI 提問沒有打開，打開後才能換位置';
+      }
     }
+    applyCompact();
     if (IS_MOBILE_YT) return;
+    applyAskFloat();
     const stack = document.getElementById('el-stack');
     if (!stack) return;
     for (const side of ASK_SIDES) stack.classList.toggle(`el-ask-${side}`, state.askSide === side);
@@ -5071,7 +5160,7 @@
     stack.classList.toggle('el-ask-across', across);
     const split = document.getElementById('el-split');
     if (split) {
-      split.style.display = state.askOpen ? '' : 'none';
+      split.style.display = state.askOpen && !detached ? '' : 'none';
       split.title = across
         ? '拖曳調整字幕與提問的寬度比例（雙擊回到對半）'
         : '拖曳調整字幕與提問的高度比例（雙擊回到對半）';
@@ -5090,7 +5179,7 @@
       state.askOpen = true;
       saveSettings();
       applyPanelVisibility();
-      if (!was && box && isStackFloating()) attachAskBox(box, true);
+      if (!was && box && isStackFloating() && !askIsDetached()) attachAskBox(box, true);
       renderAsk();
       updateUsageLabel();
     } else {
@@ -5098,7 +5187,7 @@
       state.askOpen = false;
       saveSettings();
       applyPanelVisibility();
-      if (box && isStackFloating()) attachAskBox(box, false);
+      if (box && isStackFloating() && !askIsDetached()) attachAskBox(box, false);
     }
   }
 
@@ -5187,6 +5276,259 @@
     if (stack.getBoundingClientRect().width >= STACK_SIDE_MIN_W) return;
     state.stackWidth = Math.min(STACK_SIDE_MIN_W, stackMaxWidth());
     applyDockedWidth(stack);
+  }
+
+  // ---------- 精簡模式（桌面版） ----------
+  //
+  // 長時間精聽時，字幕那半上面兩列（字幕軌、跟隨、全部翻譯、下載……）幾乎不會碰，
+  // 卻一直佔著約 80px。精簡模式把它們收掉，只留字幕列表。標題列是拖曳把手，收掉
+  // 之後改由頂端一條細帶接手；離開的入口在主面板（不會動、永遠找得到）與那條細帶的雙擊。
+  function setSubCompact(on) {
+    if (IS_MOBILE_YT) return;
+    state.subCompact = Boolean(on);
+    saveSettings();
+    applyCompact();
+    toast(state.subCompact
+      ? '精簡模式：主面板的「精簡」或雙擊字幕頂端細條回來'
+      : '已離開精簡模式');
+  }
+
+  function applyCompact() {
+    const on = state.subCompact && !IS_MOBILE_YT;
+    const sidebar = document.getElementById('el-sidebar');
+    if (sidebar) sidebar.classList.toggle('el-compact', on);
+    const btn = document.getElementById('el-compact-btn');
+    if (btn) {
+      btn.classList.toggle('el-btn-on', on);
+      btn.title = on
+        ? '離開精簡模式，叫回字幕的標題列與工具列'
+        : '精簡模式：收掉字幕上方的標題列與工具列，只留字幕';
+    }
+  }
+
+  // ---------- AI 提問分離成獨立視窗（桌面版） ----------
+  //
+  // 節點不搬：#el-ask 仍是 #el-stack 的子元素，只是改成 position: fixed —— 容器
+  // 沒有 transform／filter，所以 fixed 的基準是視埠，容器的 overflow 也切不到它。
+  // 這樣整體隱藏、關工作區時它照樣跟著收（父節點 display: none），而且捲動位置與
+  // 輸入框游標都不會被重設（搬節點會）。
+  const ASK_FLOAT_MIN_W = 260;
+  const ASK_FLOAT_MIN_H = 200;
+
+  function askIsDetached() {
+    return state.askDetached && !IS_MOBILE_YT;
+  }
+
+  function defaultAskBox() {
+    const width = Math.min(420, window.innerWidth - 40);
+    const height = Math.min(360, window.innerHeight - 80);
+    return { left: Math.max(0, window.innerWidth - width - 400), top: 80, width, height };
+  }
+
+  // 分離的當下提問停在原地（量它現在的位置），只是不再跟著字幕；字幕那半長回整塊
+  function detachAsk() {
+    if (IS_MOBILE_YT || state.askDetached) return;
+    const ask = document.getElementById('el-ask');
+    if (!ask) return;
+    const r = ask.getBoundingClientRect();
+    const side = measureSidebar();
+    if (r.width && r.height) state.askPos = { left: r.left, top: r.top, width: r.width, height: r.height };
+    state.askDetached = true;
+    saveSettings();
+    applyAskLayout();
+    applySplit();
+    // 浮動中：容器縮回只剩字幕，字幕不動（同收起提問）；貼齊右側時字幕佔滿
+    if (side && isStackFloating()) attachAskBox(side, false);
+    applyPanelWidthLimit(document.getElementById('el-panel'));
+    toast('AI 提問已分離：拖它的標題列搬動；主面板「AI 黏回」黏回字幕旁');
+  }
+
+  // 黏回去：照「換位置」的規則貼到字幕的 askSide 那一側，字幕不動
+  function dockAsk() {
+    if (!state.askDetached) return;
+    if (!panelShown(state.workOpen)) toggleWorkspace(true);
+    const box = measureSidebar();
+    state.askDetached = false;
+    state.askOpen = true;
+    saveSettings();
+    applyPanelVisibility();
+    const stack = document.getElementById('el-stack');
+    if (box && isStackFloating()) attachAskBox(box, true);
+    else { widenDockedStack(stack); applySplit(); }
+    applyPanelWidthLimit(document.getElementById('el-panel'));
+    renderAsk();
+    updateUsageLabel();
+    toast(`AI 提問黏回字幕${ASK_SIDE_LABEL[state.askSide]}方`);
+  }
+
+  // 位置與大小（分離時）、分離鈕的字，由 applyAskLayout 每次一起套
+  function applyAskFloat() {
+    const ask = document.getElementById('el-ask');
+    if (!ask) return;
+    const on = askIsDetached();
+    ask.classList.toggle('el-ask-detached', on);
+    const btn = document.getElementById('el-ask-detach');
+    if (btn) {
+      btn.textContent = on ? '黏回' : '分離';
+      btn.title = on
+        ? `黏回字幕${ASK_SIDE_LABEL[state.askSide]}方（主面板的「AI 黏回」也可以）`
+        : '把 AI 提問分離成獨立視窗，可以自己擺位置與大小';
+    }
+    if (!on) {
+      for (const prop of ['left', 'top', 'right', 'bottom', 'width', 'height']) ask.style.removeProperty(prop);
+      return;
+    }
+    const b = state.askPos || defaultAskBox();
+    const width = clamp(b.width, ASK_FLOAT_MIN_W, Math.max(ASK_FLOAT_MIN_W, window.innerWidth));
+    const height = clamp(b.height, ASK_FLOAT_MIN_H, Math.max(ASK_FLOAT_MIN_H, window.innerHeight - 8));
+    const p = clampPos(b, width);
+    Object.assign(ask.style, {
+      left: `${p.left}px`, top: `${p.top}px`, width: `${width}px`, height: `${height}px`,
+      right: 'auto', bottom: 'auto',
+    });
+  }
+
+  function saveAskBox() {
+    const ask = document.getElementById('el-ask');
+    if (!ask || !askIsDetached()) return;
+    const r = ask.getBoundingClientRect();
+    if (!r.width || !r.height) return;   // 收起／隱藏時量到 0，別洗掉記住的大小
+    state.askPos = { left: r.left, top: r.top, width: r.width, height: r.height };
+    saveSettings();
+  }
+
+  // ---------- 記住版面（兩組） ----------
+  //
+  // 進出瀏覽器全螢幕時視埠大小一變，面板全被夾到新邊界、尺寸也跟著變，每次都得
+  // 重新喬。這裡把「所有視窗的位置與大小＋精簡／分離／提問位置」整組存起來，
+  // 點一下整組擺回去；存的時候順便記下當時是不是全螢幕，之後進出全螢幕會自動
+  // 套用對應的那一組（兩組都是同一種時用最近存的）。
+  //
+  // 只存版面，不存開關（工作區開不開、整體隱藏）—— 那些是「現在要不要看」，不是
+  // 「擺在哪」，套用版面不該把關掉的東西變出來。
+  //
+  // 「全螢幕」看的是瀏覽器視窗佔滿整個螢幕（macOS 綠色鈕／F11），不是 YouTube 的
+  // 播放器全螢幕 —— 後者只有播放器畫得出來，EchoLoop 本來就看不到。不用視埠大小
+  // 判斷：全螢幕時滑到頂端叫出工具列會改變視埠高度，卻不會改變視窗外框。
+  const LAYOUT_FIELDS = [
+    'panelPos', 'panelSize', 'miniPos', 'stackPos', 'stackWidth', 'splitRatio',
+    'askOpen', 'askSide', 'askDetached', 'askPos', 'subCompact',
+  ];
+  let layoutArmed = false;   // 按了「記錄」，下一次點 1／2 是存而不是套用
+
+  function isFullscreenish() {
+    if (document.fullscreenElement) return true;
+    const sc = window.screen;
+    if (!sc) return false;
+    return Math.abs(window.outerWidth - sc.width) <= 2
+      && Math.abs(window.outerHeight - sc.height) <= 2;
+  }
+
+  function snapshotLayout() {
+    // 拖完、拉完都會存，這裡只補「浮動中的容器」與「分離的提問」各量一次保險。
+    // 不補主面板的尺寸：沒拉過角的面板是自動大小，量了就變成寫死的尺寸。
+    saveStackBox();
+    saveAskBox();
+    const snap = {
+      view: { width: window.innerWidth, height: window.innerHeight },
+      fs: isFullscreenish(),
+      savedAt: Date.now(),
+    };
+    for (const k of LAYOUT_FIELDS) snap[k] = state[k] == null ? null : JSON.parse(JSON.stringify(state[k]));
+    return snap;
+  }
+
+  // 每個欄位各自檢查：舊版或雲端來的版面可能缺欄位，缺的就維持現狀
+  function applyLayout(l) {
+    if (!isLayout(l)) return;
+    const has = (k) => Object.prototype.hasOwnProperty.call(l, k);
+    if (has('panelPos')) state.panelPos = isPoint(l.panelPos) ? l.panelPos : null;
+    if (has('panelSize')) state.panelSize = isSize(l.panelSize) ? l.panelSize : null;
+    if (has('miniPos')) state.miniPos = isPoint(l.miniPos) ? l.miniPos : null;
+    if (has('stackPos')) state.stackPos = isPoint(l.stackPos) ? l.stackPos : null;
+    if (typeof l.stackWidth === 'number' || l.stackWidth === null) state.stackWidth = l.stackWidth;
+    if (typeof l.splitRatio === 'number') state.splitRatio = clamp(l.splitRatio, SPLIT_MIN, SPLIT_MAX);
+    if (typeof l.askOpen === 'boolean') state.askOpen = l.askOpen;
+    if (ASK_SIDES.includes(l.askSide)) state.askSide = l.askSide;
+    if (typeof l.askDetached === 'boolean') state.askDetached = l.askDetached;
+    if (has('askPos')) state.askPos = isBox(l.askPos) ? l.askPos : null;
+    if (typeof l.subCompact === 'boolean') state.subCompact = l.subCompact;
+    saveSettings();
+
+    const panel = document.getElementById('el-panel');
+    if (panel) {
+      if (!state.panelSize) { panel.style.removeProperty('width'); panel.style.removeProperty('height'); }
+      if (!state.panelPos) {
+        for (const prop of ['left', 'top', 'right', 'bottom']) panel.style.removeProperty(prop);
+      }
+    }
+    const stack = document.getElementById('el-stack');
+    if (stack) {
+      if (state.stackPos) applyStackBox(stack);
+      else {
+        stack.classList.remove('el-floating');
+        for (const prop of ['left', 'top', 'right', 'bottom', 'width', 'height']) stack.style.removeProperty(prop);
+        applyDockedWidth(stack);
+      }
+    }
+    // 開關狀態不動，只把每個視窗依新的 state 重擺一次（含提問分離、精簡、方向）
+    applyPanelVisibility();
+    if (panel && panel.style.display !== 'none') applyPanelBox(panel);
+    updateMini();
+  }
+
+  function onLayoutSlot(i) {
+    const saved = state.layouts[i];
+    if (layoutArmed || !saved) {
+      const snap = snapshotLayout();
+      state.layouts = state.layouts.map((l, j) => (j === i ? snap : l));
+      layoutArmed = false;
+      saveSettings();
+      toast(`版面 ${i + 1} 已記錄（${snap.fs ? '全螢幕' : '一般視窗'}，${snap.view.width}×${snap.view.height}）`);
+    } else {
+      applyLayout(saved);
+      toast(`已套用版面 ${i + 1}`);
+    }
+    updateLayoutButtons();
+  }
+
+  function toggleLayoutArm() {
+    layoutArmed = !layoutArmed;
+    if (layoutArmed) toast('點 1 或 2，把目前的版面存進去');
+    updateLayoutButtons();
+  }
+
+  function updateLayoutButtons() {
+    const arm = document.getElementById('el-layout-save');
+    if (arm) arm.classList.toggle('el-btn-on', layoutArmed);
+    state.layouts.forEach((l, i) => {
+      const btn = document.getElementById(`el-layout-${i + 1}`);
+      if (!btn) return;
+      btn.textContent = l && l.fs ? `${i + 1}⛶` : String(i + 1);
+      btn.classList.toggle('el-btn-quiet', !l);
+      btn.classList.toggle('el-layout-armed', layoutArmed);
+      const what = l ? `${l.fs ? '全螢幕' : '一般視窗'}，${l.view.width}×${l.view.height}` : '尚未記錄';
+      btn.title = layoutArmed || !l
+        ? `把目前所有視窗的位置與大小存成版面 ${i + 1}（${what}）`
+        : `套用版面 ${i + 1}（${what}）。進出全螢幕時會自動套用同一種的版面`;
+    });
+  }
+
+  // 進出全螢幕的那一下自動套用。只看「變了沒」：同一種狀態下的視窗縮放不套，
+  // 否則使用者在全螢幕裡自己微調完，下一次 resize 又被拉回去。
+  let lastFullscreen = null;
+  function autoApplyLayout() {
+    const fs = isFullscreenish();
+    if (lastFullscreen === null || fs === lastFullscreen) { lastFullscreen = fs; return; }
+    lastFullscreen = fs;
+    let best = -1;
+    state.layouts.forEach((l, i) => {
+      if (!l || l.fs !== fs) return;
+      if (best < 0 || (l.savedAt || 0) > (state.layouts[best].savedAt || 0)) best = i;
+    });
+    if (best < 0) return;
+    applyLayout(state.layouts[best]);
+    toast(`${fs ? '進入' : '離開'}全螢幕：已套用版面 ${best + 1}`);
   }
 
   // 底色的不透明度（桌面版）。只調底色、不調整個節點的 opacity：整塊變透明的話
@@ -5360,8 +5702,9 @@
 
   // onGrab 在量尺寸之前跑（字幕視窗要先切成浮動視窗），
   // onDrop 在放開後跑，由呼叫端決定要記住什麼
-  function makeDraggable(node, handle, { onGrab, onDrop } = {}) {
+  function makeDraggable(node, handle, { onGrab, onDrop, guard } = {}) {
     handle.addEventListener('pointerdown', (e) => {
+      if (guard && !guard(node)) return;
       // 點到控制項不算拖曳（字幕視窗的標題列上有字幕軌選單與「跟隨」勾選框）。
       // 把手自己是按鈕時（EL 圓鈕）不算在內，否則它永遠拖不動。
       if (e.target !== handle && e.target.closest('button, select, input, label')) return;
@@ -5918,9 +6261,12 @@
       const stack = document.getElementById('el-stack');
       if (stack && stack.classList.contains('el-floating')) applyStackBox(stack);
       else applyDockedWidth(stack);
+      applyAskFloat();
       updateMini();
+      autoApplyLayout();
     }, 200);
   });
+  lastFullscreen = isFullscreenish();
   if (IS_MOBILE_YT) {
     // iOS Safari 轉向時不一定會發 resize，發的時候量到的還是舊尺寸 —— 延一拍再算
     window.addEventListener('orientationchange', () => setTimeout(layoutMobileDock, 300));

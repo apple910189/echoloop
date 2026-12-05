@@ -75,6 +75,7 @@ const HARNESS = `
   function measureSidebar() { return null; }
   function isStackFloating() { return false; }
   function attachAskBox() {}
+  function askIsDetached() { return false; }
 `;
 
 const api = new Function(`

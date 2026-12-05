@@ -1669,3 +1669,68 @@
   border-radius: 3px;
   box-shadow: 0 0 0 2px rgba(62, 166, 255, 0.45);
 }
+
+/* ---------- 精簡模式：字幕那半只留字幕列表 ---------- */
+
+/* 平常藏著；精簡模式下標題列不見了，由它當拖曳把手（雙擊離開精簡模式） */
+.el-compact-grip {
+  display: none;
+}
+
+#el-sidebar.el-compact > .el-compact-grip {
+  display: block;
+  flex-shrink: 0;
+  height: 8px;
+  cursor: move;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+#el-sidebar.el-compact > .el-compact-grip:hover {
+  background: rgba(62, 166, 255, 0.5);
+}
+
+#el-sidebar.el-compact > .el-sidebar-header,
+#el-sidebar.el-compact > .el-sidebar-tools {
+  display: none;
+}
+
+/* ---------- AI 提問分離成獨立視窗 ---------- */
+
+/* 仍是 #el-stack 的子節點，只是改成 fixed（容器沒有 transform，基準是視埠）。
+   位置與大小走 inline style（applyAskFloat）。底色與邊框要自己補，
+   原本它是借容器的底色。 */
+#el-stack > #el-ask.el-ask-detached {
+  position: fixed;
+  z-index: 3011;
+  background: rgba(18, 18, 18, calc(0.97 * var(--el-alpha, 1)));
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 8px;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
+}
+
+#el-ask.el-ask-detached > .el-ask-header {
+  cursor: move;
+  user-select: none;
+}
+
+/* 黏在字幕旁時提問的四角把手會落在容器中間，藏起來；分離後才有。
+   第二條要壓過「容器貼齊右側時不給角」那條（同權重，寫在後面贏） */
+#el-ask:not(.el-ask-detached) > .el-rz {
+  display: none;
+}
+
+#el-ask.el-ask-detached > .el-rz {
+  display: block;
+}
+
+/* 主面板「AI 黏回」：跟換方向時長得不一樣，看得出現在按下去是做另一件事 */
+.el-ask-side-btn.el-ask-side-detached:not(:disabled) {
+  border-color: #3ea6ff;
+  color: #3ea6ff;
+}
+
+/* 版面列：按了「記錄」之後 1／2 外框亮起來，表示下一下是存 */
+.el-layout-armed {
+  border-color: #3ea6ff;
+  color: #3ea6ff;
+}
