@@ -28,8 +28,13 @@
   const ASK_SIDES = ['bottom', 'right', 'top', 'left'];
   const ASK_SIDE_LABEL = { bottom: '下', right: '右', top: '上', left: '左' };
   const ASK_SIDE_ARROW = { bottom: '↓', right: '→', top: '↑', left: '←' };
-  // 左右並排時工作區至少要這麼寬，不然兩邊各分到不到 200px，一行塞不下幾個字
+  // 左右並排又貼齊右側時工作區至少要這麼寬，不然兩邊各分到不到 200px
   const STACK_SIDE_MIN_W = 600;
+  // 換位置時重算容器用：中間那條線的厚度（12px + 上下或左右各 1px 邊框）、
+  // 浮動容器的邊框，以及提問那塊最少要有多大（與 content.css 同步）
+  const ASK_SPLIT_PX = 14;
+  const STACK_BORDER_PX = 1;
+  const ASK_MIN_PX = 200;
   // 底色最透只到這裡：再低文字就直接疊在影片畫面上，亮的場景會完全讀不到
   const ALPHA_MIN = 0.2;
 
@@ -3465,6 +3470,7 @@
     state.stackPos = null;
     saveSettings();
     applyDockedWidth(stack);   // 貼回去之後仍用使用者自己調過的寬度
+    widenDockedStack(stack);
     applyPanelWidthLimit(document.getElementById('el-panel'));   // 右緣又被佔走了
     toast('字幕已回到右側');
   }
@@ -3887,7 +3893,7 @@
     askState.pending = [];       // 理由同 resetAsk
     askState.view = 'chat';
     // 圈了要問的東西，提問那半就一定要看得到 —— 不然答案生到一個收起來的地方
-    state.askOpen = true;
+    if (!state.askOpen) setAskOpen(true);
     toggleWorkspace(true);
     renderAsk();
     const input = document.getElementById('el-ask-input');
@@ -4220,7 +4226,7 @@
   // 按鈕與快捷鍵的入口：開視窗，並直接進入挑字模式 —— 使用者按「AI 提問」
   // 想做的事就是「圈一段來問」，不該還要再按一次「重選」
   function startAsk() {
-    state.askOpen = true;
+    if (!state.askOpen) setAskOpen(true);
     toggleWorkspace(true);
     startPick('ask');
   }
@@ -4262,17 +4268,6 @@
 
     header.append(modelSelect, cost, histBtn);
 
-    // 位置鈕：輪流換到字幕的下／右／上／左。只在桌面版有 —— 手機版的 dock 是貼著
-    // 螢幕寬度的一欄，左右並排的話兩邊各剩不到兩百 px。
-    if (!IS_MOBILE_YT) {
-      const sideBtn = el('button', 'el-btn el-btn-sm el-ask-side-btn');
-      sideBtn.id = 'el-ask-side-btn';
-      sideBtn.addEventListener('click', () => {
-        const next = ASK_SIDES[(ASK_SIDES.indexOf(state.askSide) + 1) % ASK_SIDES.length];
-        setAskSide(next);
-      });
-      header.append(sideBtn);
-    }
     // 只關提問這一半，字幕留著佔滿整塊。跟字幕那列的 ✕（關整個工作區）刻意長得
     // 不一樣：兩顆一模一樣的 ✕ 做不同的事，使用者分不出哪顆是哪顆。
     const askClose = el('button', 'el-btn el-btn-sm el-btn-quiet el-ask-close', '收起');
@@ -4746,7 +4741,15 @@
     workBtn.title = '開關字幕與 AI 提問工作區（快捷鍵 U）。'
       + '要圈一段字幕去問 AI：按快捷鍵 H，或按提問那半的「選取字幕」';
     workBtn.addEventListener('click', () => toggleWorkspace());
-    subRow.append(workBtn);
+    // AI 提問的位置鈕：輪流換到字幕的下／右／上／左。放在主面板而不是提問標題列 ——
+    // 提問一換位置，標題列上的鈕就跟著跑，連按兩下會按到別的東西；主面板不會動。
+    // 只在桌面版有：手機版的 dock 貼著螢幕寬度，左右並排兩邊各剩不到兩百 px。
+    const sideBtn = el('button', 'el-btn el-ask-side-btn');
+    sideBtn.id = 'el-ask-side-btn';
+    sideBtn.addEventListener('click', () => {
+      setAskSide(ASK_SIDES[(ASK_SIDES.indexOf(state.askSide) + 1) % ASK_SIDES.length]);
+    });
+    subRow.append(workBtn, sideBtn);
 
     // 透明度列（桌面版）：滑到右邊是不透明，往左愈透，可以看到面板後面的影片
     const alphaRow = el('div', 'el-row');
@@ -5051,7 +5054,7 @@
     if (reopen) reopen.style.display = state.askOpen ? 'none' : '';
     const sideBtn = document.getElementById('el-ask-side-btn');
     if (sideBtn) {
-      sideBtn.textContent = ASK_SIDE_ARROW[state.askSide];
+      sideBtn.textContent = `AI ${ASK_SIDE_ARROW[state.askSide]}`;
       sideBtn.title = `AI 提問目前在字幕${ASK_SIDE_LABEL[state.askSide]}方，點一下換位置（下→右→上→左）`;
     }
     if (IS_MOBILE_YT) return;
@@ -5069,49 +5072,114 @@
     }
   }
 
+  // 收起／叫回提問時，字幕那塊的位置與長寬不變：容器跟著縮小或長大（浮動時）。
+  // 貼齊右側時容器是滿版高度，沒有東西可以縮，維持原本「字幕佔滿」的做法。
   function setAskOpen(open) {
-    state.askOpen = Boolean(open);
-    // 要叫回提問，就代表要看得到它（工作區關著或被整體隱藏時一併打開）
-    if (state.askOpen && !panelShown(state.workOpen)) {
-      toggleWorkspace(true);   // 裡面會存檔並套用顯示狀態
-    } else {
+    open = Boolean(open);
+    if (open) {
+      // 先在提問還收著的狀態下把工作區打開，才量得到字幕原本的大小
+      if (!panelShown(state.workOpen)) toggleWorkspace(true);
+      const box = measureSidebar();
+      const was = state.askOpen;
+      state.askOpen = true;
       saveSettings();
       applyPanelVisibility();
-    }
-    if (state.askOpen) {
+      if (!was && box && isStackFloating()) attachAskBox(box, true);
       renderAsk();
       updateUsageLabel();
+    } else {
+      const box = measureSidebar();
+      state.askOpen = false;
+      saveSettings();
+      applyPanelVisibility();
+      if (box && isStackFloating()) attachAskBox(box, false);
     }
   }
 
+  // 換位置只搬提問那一塊：字幕的位置與長寬保持原樣，提問貼到它的另一側，
+  // 長寬照著字幕來（並排時同高同寬、上下排時同寬同高），容器依此重算。
   function setAskSide(side) {
     if (!ASK_SIDES.includes(side)) return;
+    const box = state.askOpen ? measureSidebar() : null;
     state.askSide = side;
-    // 左右並排時，360px 的預設寬度一邊只剩 180px，等於兩邊都不能用 ——
-    // 換過去的那一刻順手撐寬（只撐不縮：換回上下時保留使用者現在的寬度）
-    const stack = document.getElementById('el-stack');
-    if (stack && (side === 'left' || side === 'right')) widenStack(stack, STACK_SIDE_MIN_W);
     applyAskLayout();
-    applySplit();
+    if (box) attachAskBox(box, true);
+    else applySplit();
     applyPanelWidthLimit(document.getElementById('el-panel'));
     saveSettings();
     toast(`AI 提問移到字幕${ASK_SIDE_LABEL[side]}方`);
   }
 
-  function widenStack(stack, minW) {
-    const r = stack.getBoundingClientRect();
-    if (!r.width || r.width >= minW) return;
-    if (stack.classList.contains('el-floating')) {
-      const w = Math.min(minW, window.innerWidth - 8);
-      // 往右撐會跑出畫面的話，左緣跟著往左挪
-      const left = Math.max(0, Math.min(r.left, window.innerWidth - w));
-      stack.style.width = `${w}px`;
-      stack.style.left = `${left}px`;
-      saveStackBox();
-    } else {
-      state.stackWidth = Math.min(minW, stackMaxWidth());
-      applyDockedWidth(stack);
+  function isStackFloating() {
+    const stack = document.getElementById('el-stack');
+    return Boolean(stack && stack.classList.contains('el-floating'));
+  }
+
+  // 字幕那塊現在在畫面上的位置與大小；看不見（工作區關著、手機版）就是 null
+  function measureSidebar() {
+    if (IS_MOBILE_YT) return null;
+    const stack = document.getElementById('el-stack');
+    const sidebar = document.getElementById('el-sidebar');
+    if (!stack || !sidebar || stack.style.display === 'none' || sidebar.style.display === 'none') return null;
+    const r = sidebar.getBoundingClientRect();
+    if (!r.width || !r.height) return null;
+    return { left: r.left, top: r.top, width: r.width, height: r.height };
+  }
+
+  // 依「字幕要停在 box」反推容器（浮動視窗）的位置與大小，再用比例讓字幕剛好分到
+  // 原本的長度。提問那一側放不下時先縮提問（最少是字幕的三分之一、且至少 200px），
+  // 還是放不下才把整塊往畫面內挪 —— 這時字幕才會跟著動，這是唯一的例外。
+  function attachAskBox(box, open) {
+    const stack = document.getElementById('el-stack');
+    if (!stack) return;
+    const b = STACK_BORDER_PX;
+    const sp = ASK_SPLIT_PX;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight - 8;   // 與 #el-stack.el-floating 的 max-height 同步
+    let left = box.left - b;
+    let top = box.top - b;
+    let width = box.width + 2 * b;
+    let height = box.height + 2 * b;
+    if (open) {
+      const side = state.askSide;
+      const across = side === 'left' || side === 'right';
+      const main = across ? box.width : box.height;
+      const room = {
+        right: vw - (box.left + box.width) - sp - b,
+        left: box.left - sp - b,
+        bottom: vh - (box.top + box.height) - sp - b,
+        top: box.top - sp - b,
+      }[side];
+      const minAsk = Math.max(ASK_MIN_PX, Math.ceil(main / 3));
+      const a = Math.round(Math.min(main, Math.max(room, minAsk)));
+      if (across) width += sp + a;
+      else height += sp + a;
+      if (side === 'left') left -= sp + a;
+      if (side === 'top') top -= sp + a;
+      state.splitRatio = clamp(main / (main + a), SPLIT_MIN, SPLIT_MAX);
     }
+    width = Math.min(width, vw);
+    height = Math.min(height, vh);
+    left = clamp(left, 0, Math.max(0, vw - width));
+    top = clamp(top, 0, Math.max(0, vh - height));
+    stack.classList.add('el-floating');
+    Object.assign(stack.style, {
+      left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px`,
+      right: 'auto', bottom: 'auto',
+    });
+    applySplit();
+    saveStackBox();
+    applyPanelWidthLimit(document.getElementById('el-panel'));
+  }
+
+  // 貼齊右側時（雙擊標題列貼回去）容器是滿版高度、寬度另外記，左右並排的話
+  // 360px 對半一邊只剩 180px，所以撐到 600px（只撐不縮）
+  function widenDockedStack(stack) {
+    if (!stack || stack.classList.contains('el-floating')) return;
+    if (!state.askOpen || !(state.askSide === 'left' || state.askSide === 'right')) return;
+    if (stack.getBoundingClientRect().width >= STACK_SIDE_MIN_W) return;
+    state.stackWidth = Math.min(STACK_SIDE_MIN_W, stackMaxWidth());
+    applyDockedWidth(stack);
   }
 
   // 底色的不透明度（桌面版）。只調底色、不調整個節點的 opacity：整塊變透明的話

@@ -71,6 +71,10 @@ const HARNESS = `
   function updateUsageLabel() {}
   function cancelPick() {}
   function applyAskLayout() {}
+  // 幾何（量字幕、重算容器）不在這支測試的範圍，假 DOM 也量不出東西
+  function measureSidebar() { return null; }
+  function isStackFloating() { return false; }
+  function attachAskBox() {}
 `;
 
 const api = new Function(`
