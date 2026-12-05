@@ -62,6 +62,7 @@
     askOpen: true,        // 工作區裡的 AI 提問那半是否開著（關掉後字幕佔滿整塊）
     askSide: 'bottom',    // AI 提問在字幕的哪一側：bottom / top / left / right（桌面版）
     askDetached: false,   // AI 提問從工作區分離成獨立浮動視窗（桌面版）
+    askDirect: false,     // 圈完字幕直接請 AI 解釋，不必再按建議或打字
     askPos: null,         // 分離後提問視窗的 {left, top, width, height}
     subCompact: false,    // 精簡模式：字幕那半只留字幕列表，標題列與工具列收掉（桌面版）
     layouts: [null, null],// 記住的兩組版面（見 snapshotLayout），各帶存下時是否全螢幕
@@ -104,6 +105,7 @@
       if (typeof s.askOpen === 'boolean') state.askOpen = s.askOpen;
       if (ASK_SIDES.includes(s.askSide)) state.askSide = s.askSide;
       if (typeof s.askDetached === 'boolean') state.askDetached = s.askDetached;
+      if (typeof s.askDirect === 'boolean') state.askDirect = s.askDirect;
       state.askPos = isBox(s.askPos) ? s.askPos : null;
       if (typeof s.subCompact === 'boolean') state.subCompact = s.subCompact;
       if (Array.isArray(s.layouts)) state.layouts = normalizeLayouts(s.layouts);
@@ -138,6 +140,7 @@
         askOpen: state.askOpen,
         askSide: state.askSide,
         askDetached: state.askDetached,
+        askDirect: state.askDirect,
         askPos: state.askPos,
         subCompact: state.subCompact,
         layouts: state.layouts,
@@ -742,7 +745,11 @@
     if (mode === 'ask') {
       state.pick = null;
       updatePickUI();
+      // 直接問：上一題還在等回覆時不換內容也不送 —— 理由同 askCue（setAskContext 會
+      // 清掉 busy，連送兩次、兩次都付錢，先到的答案還會被丟掉）
+      if (state.askDirect && askState.busy) { toast('EchoLoop：上一個問題還在等回覆'); return; }
       setAskContext({ text: rangeText(a, b), start, end, ci: a.ci, cj: b.ci });
+      if (state.askDirect) sendAsk(ASK_EXPLAIN);
       return;
     }
 
@@ -4694,12 +4701,26 @@
     pick.title = '在字幕上點兩個單字圈出要問的內容（快捷鍵 H）';
     pick.addEventListener('click', () => startPick('ask'));
 
+    // 直接問：圈完就送出「解釋這段」，跟字幕列上的「問」同一個問題。放在選取鈕旁邊，
+    // 因為它改的就是「選完之後會發生什麼」
+    const directLabel = el('label', 'el-scroll-label el-ask-direct');
+    const directBox = el('input');
+    directBox.type = 'checkbox';
+    directBox.id = 'el-ask-direct';
+    directBox.checked = state.askDirect;
+    directBox.addEventListener('change', () => {
+      state.askDirect = directBox.checked;
+      saveSettings();
+    });
+    directLabel.title = '勾選後，圈完字幕直接請 AI 解釋（會呼叫 API）';
+    directLabel.append(directBox, document.createTextNode('直接問'));
+
     if (!ctx) {
       // 手機版只留按鈕，不留那句說明。省高度的動機沒錯（dock 裡每一列都在跟答案
       // 搶高度），但上一版連整條一起收掉，等於把「選取字幕」這個入口從畫面上拿走
       // —— 字幕列上的「問」不是每個人都會發現，而且它一次只能選一句。
       if (!IS_MOBILE_YT) bar.append(el('span', 'el-ask-ctx-empty', '尚未選取內容 —— 也可以直接發問'));
-      bar.append(pick);
+      bar.append(pick, directLabel);
       bar.style.display = '';
       updatePickUI();
       return;
@@ -4722,7 +4743,7 @@
     clear.addEventListener('click', () => resetAsk());
 
     bar.style.display = '';
-    bar.append(time, text, pick, clear);
+    bar.append(time, text, pick, directLabel, clear);
     updatePickUI();
   }
 
@@ -5464,9 +5485,9 @@
   // ---------- 記住版面（兩組） ----------
   //
   // 進出瀏覽器全螢幕時視埠大小一變，面板全被夾到新邊界、尺寸也跟著變，每次都得
-  // 重新喬。這裡把「所有視窗的位置與大小＋精簡／分離／提問位置」整組存起來，
-  // 點一下整組擺回去；存的時候順便記下當時是不是全螢幕，之後進出全螢幕會自動
-  // 套用對應的那一組（兩組都是同一種時用最近存的）。
+  // 重新喬。這裡把「所有視窗的位置與大小＋精簡／分離／提問位置＋透明度、字級、
+  // 直接問」整組存起來：一般視窗一組、全螢幕一組（按「記錄」時依當下模式決定存
+  // 哪一組），進出全螢幕時自動套用對應的那一組。
   //
   // 只存版面，不存開關（工作區開不開、整體隱藏）—— 那些是「現在要不要看」，不是
   // 「擺在哪」，套用版面不該把關掉的東西變出來。
@@ -5477,6 +5498,7 @@
   const LAYOUT_FIELDS = [
     'panelPos', 'panelSize', 'miniPos', 'stackPos', 'stackWidth', 'splitRatio',
     'askOpen', 'askSide', 'askDetached', 'askPos', 'subCompact', 'uiAlpha', 'textSize',
+    'askDirect',
   ];
 
   function isFullscreenish() {
@@ -5516,6 +5538,11 @@
     if (typeof l.askDetached === 'boolean') state.askDetached = l.askDetached;
     if (has('askPos')) state.askPos = isBox(l.askPos) ? l.askPos : null;
     if (typeof l.subCompact === 'boolean') state.subCompact = l.subCompact;
+    if (typeof l.askDirect === 'boolean') {
+      state.askDirect = l.askDirect;
+      const box = document.getElementById('el-ask-direct');
+      if (box) box.checked = l.askDirect;
+    }
     if (typeof l.uiAlpha === 'number') state.uiAlpha = clamp(l.uiAlpha, ALPHA_MIN, 1);
     if (typeof l.textSize === 'number') state.textSize = clamp(Math.round(l.textSize), TEXT_SIZE_MIN, TEXT_SIZE_MAX);
     saveSettings();

@@ -1733,3 +1733,10 @@
   top: 0;
   height: 100vh;
 }
+
+/* 提問所選內容列上的「直接問」：跟按鈕同一列，不要被擠到換行 */
+.el-ask-direct {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: 12px;
+}
