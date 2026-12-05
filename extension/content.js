@@ -37,6 +37,10 @@
   const ASK_MIN_PX = 200;
   // 底色最透只到這裡：再低文字就直接疊在影片畫面上，亮的場景會完全讀不到
   const ALPHA_MIN = 0.2;
+  // 字幕與 AI 提問內文的字級（桌面版，px）。13 是原本寫死在 CSS 裡的大小
+  const TEXT_SIZE_DEFAULT = 13;
+  const TEXT_SIZE_MIN = 11;
+  const TEXT_SIZE_MAX = 28;
 
   const state = {
     enabled: true,        // false = 全部功能停用，回到 YouTube 原生行為
@@ -62,6 +66,7 @@
     subCompact: false,    // 精簡模式：字幕那半只留字幕列表，標題列與工具列收掉（桌面版）
     layouts: [null, null],// 記住的兩組版面（見 snapshotLayout），各帶存下時是否全螢幕
     uiAlpha: 1,           // 面板與工作區底色的不透明度（桌面版），調低可以透出後面的影片
+    textSize: 13,         // 字幕與 AI 提問內文的字級（桌面版，px）
     mobileMore: false,    // 手機版面板的進階區（詞義／詞庫）是否展開
     panelHidden: false,   // 工具列圖示的整體隱藏（連 EL 圓鈕一起收掉）
     panelCollapsed: false,// 標題列眼睛鈕的收合：面板縮成一顆 EL 圓鈕
@@ -105,6 +110,7 @@
         state.layouts = [0, 1].map(i => (isLayout(s.layouts[i]) ? s.layouts[i] : null));
       }
       if (typeof s.uiAlpha === 'number') state.uiAlpha = clamp(s.uiAlpha, ALPHA_MIN, 1);
+      if (typeof s.textSize === 'number') state.textSize = clamp(Math.round(s.textSize), TEXT_SIZE_MIN, TEXT_SIZE_MAX);
       if (typeof s.panelHidden === 'boolean') state.panelHidden = s.panelHidden;
       if (typeof s.panelCollapsed === 'boolean') state.panelCollapsed = s.panelCollapsed;
       if (typeof s.glossEnabled === 'boolean') state.glossEnabled = s.glossEnabled;
@@ -138,6 +144,7 @@
         subCompact: state.subCompact,
         layouts: state.layouts,
         uiAlpha: state.uiAlpha,
+        textSize: state.textSize,
         panelHidden: state.panelHidden,
         panelCollapsed: state.panelCollapsed,
         panelPos: state.panelPos,
@@ -4837,6 +4844,19 @@
     alphaVal.id = 'el-alpha-val';
     alphaRow.append(el('span', 'el-label', '不透明'), alphaRange, alphaVal);
 
+    // 字級：只管字幕與 AI 提問的內文（按鈕、標題列不跟著變，那些放大了只會擠掉空間）
+    const textDown = el('button', 'el-btn', '−');
+    textDown.title = '字幕與 AI 提問的字小一點';
+    textDown.addEventListener('click', () => setTextSize(state.textSize - 1));
+    const textVal = el('span', 'el-speed-val el-text-size-val');
+    textVal.id = 'el-text-size-val';
+    textVal.title = `目前字級（雙擊回到 ${TEXT_SIZE_DEFAULT}px）`;
+    textVal.addEventListener('dblclick', () => setTextSize(TEXT_SIZE_DEFAULT));
+    const textUp = el('button', 'el-btn', '＋');
+    textUp.title = '字幕與 AI 提問的字大一點';
+    textUp.addEventListener('click', () => setTextSize(state.textSize + 1));
+    alphaRow.append(el('span', 'el-label', '字級'), textDown, textVal, textUp);
+
     // 版面列：兩組記住的版面（見 applyLayout）。空的那格點一下就是存
     const layoutRow = el('div', 'el-row');
     const layoutBtns = [0, 1].map((i) => {
@@ -5545,6 +5565,26 @@
     }
     const label = document.getElementById('el-alpha-val');
     if (label) label.textContent = `${Math.round(state.uiAlpha * 100)}%`;
+    const range = document.getElementById('el-alpha-range');
+    if (range) range.value = String(Math.round(state.uiAlpha * 100));   // 套用版面時滑桿要跟著動
+    applyTextSize();
+  }
+
+  // 字級走 CSS 變數 --el-text（掛在 #el-stack，分離的提問也在它底下），
+  // 由 .el-cue／.el-cue-trans／.el-ask-msg／.el-ask-input 取用。手機版不設：
+  // 那邊有自己為觸控調過的字級。
+  function applyTextSize() {
+    if (IS_MOBILE_YT) return;
+    const stack = document.getElementById('el-stack');
+    if (stack) stack.style.setProperty('--el-text', `${state.textSize}px`);
+    const label = document.getElementById('el-text-size-val');
+    if (label) label.textContent = `${state.textSize}px`;
+  }
+
+  function setTextSize(px) {
+    state.textSize = clamp(Math.round(px), TEXT_SIZE_MIN, TEXT_SIZE_MAX);
+    applyTextSize();
+    saveSettings();
   }
 
   // 影片下緣。捲動之後播放器會被捲出畫面，那時量到的 bottom 是負的，拿去算 dock

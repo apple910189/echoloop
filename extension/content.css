@@ -684,7 +684,7 @@
   gap: 6px;
   padding: 5px 10px;
   cursor: pointer;
-  font-size: 13px;
+  font-size: var(--el-text, 13px);   /* 主面板的「字級」（applyTextSize） */
   line-height: 1.45;
 }
 
@@ -705,7 +705,7 @@
 .el-cue-time {
   flex-shrink: 0;
   color: #3ea6ff;
-  font-size: 12px;
+  font-size: calc(var(--el-text, 13px) - 1px);   /* 跟著字級走，才對得齊同一行的英文 */
   font-variant-numeric: tabular-nums;
   padding-top: 1px;
 }
@@ -725,7 +725,7 @@
   flex: 0 0 100%;
   padding-left: 26px;
   color: #ffd591;
-  font-size: 13px;
+  font-size: var(--el-text, 13px);
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -1396,6 +1396,7 @@
 
 .el-ask-msg {
   position: relative;
+  font-size: var(--el-text, 13px);
   border-radius: 8px;
   padding: 6px 9px;
   line-height: 1.65;
@@ -1477,10 +1478,11 @@
   border-radius: 4px;
   padding: 5px 7px;
   font-family: inherit;
-  font-size: 13px;
+  font-size: var(--el-text, 13px);
   line-height: 1.5;
   min-height: 0;
-  max-height: 32px;
+  /* 一行高：行高 1.5 ＋ 上下 padding 10px ＋ 邊框 2px（13px 時就是原本的 32px） */
+  max-height: calc(var(--el-text, 13px) * 1.5 + 12px);
 }
 
 .el-ask-input:focus {
