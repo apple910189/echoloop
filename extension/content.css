@@ -850,12 +850,14 @@
   font-size: 11px;
 }
 
-.el-btn-sm:disabled {
+.el-btn-sm:disabled,
+.el-ask-side-btn:disabled {
   opacity: 0.4;
   cursor: default;
 }
 
-.el-btn-sm:disabled:hover {
+.el-btn-sm:disabled:hover,
+.el-ask-side-btn:disabled:hover {
   background: rgba(51, 51, 51, var(--el-alpha, 1));
 }
 

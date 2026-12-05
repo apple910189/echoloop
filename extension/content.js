@@ -5055,7 +5055,13 @@
     const sideBtn = document.getElementById('el-ask-side-btn');
     if (sideBtn) {
       sideBtn.textContent = `AI ${ASK_SIDE_ARROW[state.askSide]}`;
-      sideBtn.title = `AI 提問目前在字幕${ASK_SIDE_LABEL[state.askSide]}方，點一下換位置（下→右→上→左）`;
+      // 提問那塊不在畫面上（工作區沒開、被整體隱藏、或提問收起）時換位置看不到任何
+      // 效果，而且量不到字幕、沒辦法照「字幕不動」的規則重算 —— 直接停用
+      const askShown = state.askOpen && panelShown(state.workOpen);
+      sideBtn.disabled = !askShown;
+      sideBtn.title = askShown
+        ? `AI 提問目前在字幕${ASK_SIDE_LABEL[state.askSide]}方，點一下換位置（下→右→上→左）`
+        : 'AI 提問沒有打開，打開後才能換位置';
     }
     if (IS_MOBILE_YT) return;
     const stack = document.getElementById('el-stack');
@@ -5100,6 +5106,7 @@
   // 長寬照著字幕來（並排時同高同寬、上下排時同寬同高），容器依此重算。
   function setAskSide(side) {
     if (!ASK_SIDES.includes(side)) return;
+    if (!state.askOpen || !panelShown(state.workOpen)) return;   // 鈕已停用，這裡再擋一次
     const box = state.askOpen ? measureSidebar() : null;
     state.askSide = side;
     applyAskLayout();
