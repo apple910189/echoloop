@@ -4902,7 +4902,7 @@
   }
 
   const PANEL_MIN_W = 180;   // 與 content.css 的 #el-panel min-width/min-height 同步
-  const PANEL_MIN_H = 90;
+  const PANEL_MIN_H = 40;
 
   // 橫條會一路長到視埠右緣，而右緣那條是工作區的地盤（而且 z-index 比面板高）。
   // 工作區貼齊右側時先把那段寬度讓出來 —— 不讓的話，視窗一窄面板就滑到工作區底下
@@ -4932,6 +4932,14 @@
     if (size) {
       panel.style.width = `${clamp(size.width, PANEL_MIN_W, window.innerWidth)}px`;
       panel.style.height = `${clamp(size.height, PANEL_MIN_H, window.innerHeight)}px`;
+      // 比內容還高的高度只是多一塊空白往下壓到影片 —— 舊版 min-height 是 90px，
+      // 拉到底記住的就是 90，面板壓扁之後要跟著縮回內容高度，不然改了等於沒改。
+      // 量法：拿掉 inline 高度看自動大小（scrollHeight 不行，它不會小於盒子本身）。
+      // 隱藏時量到 0，就先不動。
+      const fixed = panel.style.height;
+      panel.style.removeProperty('height');
+      const natural = panel.offsetHeight;
+      panel.style.height = natural && natural < parseFloat(fixed) ? `${natural}px` : fixed;
     }
     applyPanelPos(panel);
   }
