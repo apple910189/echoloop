@@ -413,6 +413,13 @@
   text-shadow: 0 0 2px #000, 0 0 4px #000;
 }
 
+/* 自己有實心亮底、字是深色的東西不要那圈陰影：黑字配黑色光暈會糊成一團
+   （挑字時選好的起點、亮起來的模式鈕） */
+.el-see-through .el-w-from,
+.el-see-through .el-btn-on {
+  text-shadow: none;
+}
+
 /* 透明度滑桿：橫條上與按鈕同高，不要原生的那條粗軌道撐高整列 */
 .el-alpha-range {
   width: 90px;
