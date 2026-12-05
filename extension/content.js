@@ -3049,8 +3049,11 @@
     const text = node.textContent;
     const frag = document.createDocumentFragment();
     let last = 0;
+    // 字與字之間的標點包成 .el-gap：逐字高亮要讓它跟著前一個字一起亮（見 attachKaraoke），
+    // 純文字節點掛不上 class。只有空白的就留成文字節點，少幾個沒用的 span
+    const gap = (t) => (/\S/.test(t) ? el('span', 'el-gap', t) : document.createTextNode(t));
     for (const m of text.matchAll(TOKEN_RE)) {
-      if (m.index > last) frag.appendChild(document.createTextNode(text.slice(last, m.index)));
+      if (m.index > last) frag.appendChild(gap(text.slice(last, m.index)));
       const word = m[0];
       const key = normalizeWord(word);
       const skip = STOPWORDS.has(key) || NUM_RE.test(word);
@@ -3060,7 +3063,7 @@
       frag.appendChild(span);
       last = m.index + word.length;
     }
-    if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+    if (last < text.length) frag.appendChild(gap(text.slice(last)));
     node.replaceChildren(frag);
   }
 
@@ -3847,16 +3850,19 @@
     return times;
   }
 
-  const kara = { idx: -1, row: null, spans: [], times: [], n: -1, raf: null };
+  // gaps：[{node, owner}]，owner 是它前面那個字在 spans 裡的索引（句首的標點是 -1）
+  const kara = { idx: -1, row: null, spans: [], gaps: [], times: [], n: -1, raf: null };
 
   function clearKaraoke() {
     if (kara.row) {
       kara.row.classList.remove('el-kara');
       kara.spans.forEach(s => s.classList.remove('el-w-sung', 'el-w-now'));
+      kara.gaps.forEach(g => g.node.classList.remove('el-gap-sung'));
     }
     kara.idx = -1;
     kara.row = null;
     kara.spans = [];
+    kara.gaps = [];
     kara.times = [];
     kara.n = -1;
   }
@@ -3870,6 +3876,11 @@
     kara.idx = idx;
     kara.row = row;
     kara.spans = Array.from(row.querySelectorAll('.el-cue-text .el-w'));
+    let owner = -1;
+    for (const n of row.querySelectorAll('.el-cue-text .el-w, .el-cue-text .el-gap')) {
+      if (n.classList.contains('el-w')) owner++;
+      else kara.gaps.push({ node: n, owner });
+    }
     kara.times = karaokeTimes(cue, kara.spans);
     row.classList.add('el-kara');
   }
@@ -3890,6 +3901,9 @@
         s.classList.toggle('el-w-sung', i < n - 1);
         s.classList.toggle('el-w-now', i === n - 1);
       });
+      // 標點跟著前一個字：那個字念到（含正在念）就亮。句尾的句號因此在最後一個字
+      // 念到時就亮起來，不會整句念完了還是暗的；句首的引號等第一個字開始才亮
+      kara.gaps.forEach(g => g.node.classList.toggle('el-gap-sung', n > 0 && g.owner < n));
     }
     if (!video.paused) kara.raf = requestAnimationFrame(karaokeTick);
   }

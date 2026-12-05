@@ -1662,8 +1662,11 @@
 /* ---------- 逐字高亮（卡拉 OK） ----------
    正在播的那一句：還沒念到的字壓暗，念過的恢復白色，當下那個字上色。
    只動 color / background，不動字重 —— 字重一變整行會重新折行、跳來跳去。 */
-/* 只壓暗「還沒念到的字」，標點與空白不動 —— 否則一句念完句號還是暗的 */
-.el-cue.el-kara .el-w:not(.el-w-sung):not(.el-w-now) {
+/* 還沒念到的字壓暗。標點（.el-gap）跟著前一個字：那個字念到就亮（el-gap-sung，
+   見 karaokeTick），所以句尾的句號在最後一個字念到時亮起，不會整句念完還是暗的。
+   v0.53.0 以前標點是純文字節點、一律不壓暗，結果整句只有逗號句點亮著，很突兀 */
+.el-cue.el-kara .el-w:not(.el-w-sung):not(.el-w-now),
+.el-cue.el-kara .el-gap:not(.el-gap-sung) {
   color: rgba(255, 255, 255, 0.5);
 }
 
