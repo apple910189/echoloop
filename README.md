@@ -1036,6 +1036,25 @@ You can look up a word, but you cannot look up a sound you did not hear. So I ch
 `requestParagraphs`（`llm.js`）由 `node tools/test_llm.js` 守著；拆行、濾索引、接字由
 `node tools/test_transcript.js` 守著。還沒對真的 API 跑過。
 
+### 逐字高亮（卡拉 OK，2026-12-05）
+
+正在播的那一句，念到哪個字就亮哪個字：念過的白、當下的字藍底、還沒念到的壓暗。
+整句高亮只告訴你「在這一句」，語速快、連音多的地方眼睛跟不上，就會整句一起漏掉。
+
+- **時間來源**：自動字幕（ASR）的 json3 每個字都帶 `tOffsetMs`，是真的逐字時間；
+  人工字幕一行只有一段，只能在那一行之內依字元位置內插（比在整句內插準）
+- **不經過切句**：逐字時間另外存在 `cues.words`（`parseJson3Words`），不跟著
+  `mergeIntoSentences` 走 —— 切句會 trim、重新接字，一路帶著字元對應太脆弱。
+  高亮時再用「同一個字」（`normalizeWord`）把句子裡的 span 跟時間對回來，
+  往後最多找 4 個字；對不上的字在**前後兩個對上的字之間**內插，不在整句範圍內插
+  （整句內插算出來可能比下一個字的真實時間還晚，把它也一起拖慢 —— 測試抓到過）
+- **ASR 片段前面有空白**（`" saw"`），算字元位置時要先扣掉，不然每個字都晚一截
+- timeupdate 只有 ~4Hz，一個字常不到 250ms，所以播放中改用 `requestAnimationFrame`，
+  暫停就停；只換 color / background，不動字重，免得整行重新折行
+
+由 `node tools/test_karaoke.js` 守著。headless Chrome 抓不到字幕（POT token），
+所以端對端只能在真的 Chrome 上看。
+
 ### 點字幕就複製（v0.19.0）
 
 非選段狀態下，點字幕側欄的一句話，除了原本的跳播之外還會**順手複製**：
