@@ -426,10 +426,41 @@
 }
 
 /* 自己有實心亮底、字是深色的東西不要那圈陰影：黑字配黑色光暈會糊成一團
-   （挑字時選好的起點、亮起來的模式鈕） */
-.el-see-through .el-w-from,
-.el-see-through .el-btn-on {
+   （挑字時選好的起點） */
+.el-see-through .el-w-from {
   text-shadow: none;
+}
+
+/* 透了之後一律白字。平常用來「降低存在感」的灰字（標籤、狀態、花費、提問紀錄的
+   時間等）在深色實底上讀得到，但底色一透，字就直接疊在影片上，灰字在亮場景裡
+   等於消失。亮起來的模式鈕（.el-btn-on）的藍底也乘了 --el-alpha，透了之後只剩
+   深色字壓在影片上，同樣改白字、吃上面那圈陰影。
+   實心亮底的東西（起點 .el-w-from、選段播放鈕）底色不透，深色字照舊。 */
+.el-see-through .el-btn-on,
+.el-see-through .el-version,
+.el-see-through .el-label,
+.el-see-through .el-scroll-label,
+.el-see-through .el-trans-status,
+.el-see-through .el-seg-bar,
+.el-see-through .el-seg-count,
+.el-see-through .el-seg-hint,
+.el-see-through .el-cue-trans-note,
+.el-see-through .el-empty,
+.el-see-through .el-gloss-usage,
+.el-see-through .el-gloss-status,
+.el-see-through .el-btn-quiet,
+.el-see-through .el-ask-cost,
+.el-see-through .el-ask-ctx-empty,
+.el-see-through .el-ask-empty,
+.el-see-through .el-ask-wait,
+.el-see-through .el-ask-hist-when,
+.el-see-through .el-ask-hist-vid,
+.el-see-through .el-ask-hist-caret,
+.el-see-through .el-ask-hist-peek,
+.el-see-through .el-ask-hist-peek-q,
+.el-see-through .el-ask-hist-dim,
+.el-see-through .el-ask-hist-cost {
+  color: #fff;
 }
 
 /* 透明度滑桿：橫條上與按鈕同高，不要原生的那條粗軌道撐高整列 */
