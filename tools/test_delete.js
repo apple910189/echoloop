@@ -114,6 +114,10 @@ const FULL = {
   syncQueue: [{ id: 'x', rev: '1', table: 'gloss_global', row: { user_id: UID, word: 'bank' } }],
   lastSyncError: { at: 'x' },
   pulledState: { settings: {} },
+  // v0.59.0 起從 youtube.com 的 localStorage 搬過來的那幾樣
+  'echoloop-settings': { speed: 0.75 },
+  'echoloop-loops': { abc: { loops: [] } },
+  'echoloop-gloss-usage': { totalUsd: 1 },
 };
 
 let failed = 0;

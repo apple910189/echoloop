@@ -1108,8 +1108,10 @@ async function syncPull() {
 
   // ---- 設定與選段：存在中繼區，等 content.js 來拿 ----
   //
-  // 它們住在 youtube.com 的 localStorage，service worker 碰不到。所以這裡只負責
-  // 拉下來放著，實際的合併由 content.js 在載入時決定（見 pullLocalState）。
+  // 這裡只負責拉下來放著，實際的合併由 content.js 在載入時決定（見 pullLocalState）。
+  // 當初是因為它們住在 youtube.com 的 localStorage、這裡碰不到；搬進
+  // chrome.storage.local 之後（v0.59.0）合併可以移到這裡，但頁面那側還留著一份
+  // 記憶體副本，在這裡改了還得通知它重讀 —— 沒有換到什麼，就維持原樣。
   const [settings, loops] = await Promise.all([
     sb.sbFetch('settings?select=data,updated_at&limit=1'),
     sb.sbFetch('loops?select=video_id,client_id,start_s,end_s,text&limit=2000'),
@@ -1139,8 +1141,10 @@ async function syncPull() {
 // 重按一次會從頭再來（DELETE 是冪等的）；反過來先清本地的話，雲端失敗時用戶手上
 // 就只剩一份「以為刪了其實還在」的雲端資料，連自己有什麼都看不到。
 //
-// YouTube 頁面的 localStorage（設定、選段、用量）service worker 碰不到。這裡只寫下
-// wipeEpoch，bridge.js 轉告頁面，content.js 自己清 —— 見 content.js 的 wipePageData。
+// 設定、選段、用量現在也在 chrome.storage.local（echoloop-* 那幾個鍵），wipeLocal 一併
+// 刪掉。頁面那側還有兩樣要它自己處理：記憶體副本不能再寫回來，以及 iOS／userscript
+// 或還沒搬家的舊資料在 youtube.com 的 localStorage。這裡寫下 wipeEpoch，bridge.js
+// 轉告頁面 —— 見 content.js 的 wipePageData 與 loadPageStore。
 
 let wiping = false;
 const WIPE_EPOCH_KEY = 'wipeEpoch';
@@ -1255,9 +1259,9 @@ async function deleteAccount() {
 // token（拿到檔案的人就能以你的身分讀寫雲端），userApiKey 是你的 Anthropic 金鑰。
 // 匯出檔會被存進下載資料夾、傳給別人、貼到 issue，不能帶著這兩樣。
 //
-// YouTube 頁面 localStorage 裡的設定、選段、用量這裡拿不到（service worker 碰不到
-// youtube.com 的 origin）。登入時雲端有一份 settings／loops／usage_events 會在檔案
-// 裡；沒登入就沒有 —— 這是「上架前的缺口」第 4 項要解決的事。
+// 設定、選段、今日用量（echoloop-* 那幾個鍵）從 v0.59.0 起也在 chrome.storage.local，
+// 會跟著本地那一段匯出。例外是升級後還沒開過 YouTube 的情況：那份還在 youtube.com
+// 的 localStorage，要等第一次開頁才搬過來。
 
 // 每張表的主鍵（不含 user_id，篩選已經限定在同一個用戶）。test_export.js 會拿它對
 // supabase/schema.sql 的 primary key，也會檢查跟 SYNC_TABLES 是同一組表。
@@ -1303,7 +1307,7 @@ async function exportAll() {
     cloud: null,
     local: null,
     not_included: [
-      'YouTube 分頁 localStorage 裡的設定、選段與今日用量（未登入時雲端也沒有副本）',
+      '升級後還沒開過 YouTube 時，留在 youtube.com localStorage 的舊設定與選段（開一次 YouTube 就會搬進來）',
       '其他裝置上的本地快取',
       '登入 token 與 Anthropic API 金鑰（刻意排除）',
     ],
@@ -1534,8 +1538,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
 
-  // content.js 來拿 syncPull 放在中繼區的設定與選段（那兩樣住在頁面的
-  // localStorage，service worker 碰不到，只能由頁面那側自己合併）
+  // content.js 來拿 syncPull 放在中繼區的設定與選段（合併在頁面那側做，理由見 syncPull）
   if (msg.type === 'pulledState') {
     chrome.storage.local.get('pulledState')
       .then(got => sendResponse({ ok: true, state: got.pulledState || null }))
