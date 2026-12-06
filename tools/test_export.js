@@ -138,6 +138,10 @@ const LOCAL = {
   'tr:abc|en': { sents: { h: '譯文' } },
   syncQueue: [{ id: 'x', table: 'gloss_global', row: { user_id: UID, word: 'bank' } }],
   wipeEpoch: 0,
+  // v0.59.0 起設定、選段、用量也在這裡（以前在 youtube.com 的 localStorage）
+  'echoloop-settings': { speed: 0.75 },
+  'echoloop-loops': { abc: { loops: [{ id: 1, start: 1, end: 2 }] } },
+  'echoloop-gloss-usage': { totalUsd: 1.5 },
 };
 
 // 每張表幾列。usage_events 故意超過一頁好幾倍，而且不是頁大小的整數倍
@@ -207,6 +211,8 @@ function check(name, cond, extra) {
     check('每個請求都是 select=*（不漏欄位）', server.requests.every(q => q.params.select === '*'));
 
     const local = d.local['chrome.storage.local'];
+    check('設定、選段、用量都在本地那一段（沒登入也匯得出來）',
+      local['echoloop-settings'] && local['echoloop-loops'] && local['echoloop-gloss-usage'], Object.keys(local));
     check('本地詞義、譯文、待同步佇列都在',
       local['g:bank'] && local['tr:abc|en'] && Array.isArray(local.syncQueue), Object.keys(local));
     const text = JSON.stringify(d);

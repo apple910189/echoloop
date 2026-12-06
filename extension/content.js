@@ -13,6 +13,183 @@
   // 下一次查字，就把剛刪掉的東西又寫回本地、再排進同步佇列送回雲端。
   // 放在最上面：saveSettings 在初始化途中就可能被呼叫，宣告晚了會撞上 TDZ。
   let pageWiped = false;
+
+  // ---------- 頁面資料存放處（設定、選段、用量） ----------
+  //
+  // 擴充功能裡：存在 chrome.storage.local，經 bridge.js 讀寫（見那邊的說明）。這一側
+  // 留一份記憶體副本，讓讀取維持同步 —— loadSettings、readUsage 這些散在幾十個
+  // 地方被呼叫，全部改成 async 的代價遠大於多維護一份副本。
+  // iOS app 與 userscript：沒有擴充功能，照舊用 youtube.com 的 localStorage。
+  //
+  // 值的格式跟舊版 localStorage 相容：那邊存 JSON 字串，這邊 JSON.parse 之後就是
+  // 同一個值（'123' → 123、'1' → 1），搬家時不必轉換。
+  //
+  // 放在最上面：loadSettings / saveSettings 在初始化途中就會用到。
+  const IS_EXT = window.__echoloopExt === true;
+  const PAGE_KEYS = ['echoloop-settings', 'echoloop-settings-at', 'echoloop-loops',
+    'echoloop-gloss-usage', 'echoloop-cloud-seeded'];
+  const pageStore = {
+    ext: IS_EXT,
+    // 還沒讀到存放處那一份之前不寫上去：寫了就是拿預設值蓋掉用戶的設定
+    ready: !IS_EXT,
+    mem: new Map(),
+    // 鍵 → 這一頁最近寫過的值（JSON）。bridge 轉來的變動若是其中之一，就是自己寫入
+    // 的回聲，不套用 —— 否則連寫兩次時，第一次的回聲晚到會把副本倒回舊值，那一瞬間
+    // 記的用量、存的設定都建立在舊值上。
+    //
+    // 不能用「寫入還沒收到回覆」來判斷：Chrome 不保證 onChanged 比 set 的回覆先到，
+    // 回聲常常在回覆之後才來（test_page_store.js 的 slowEcho 就是在重現這件事）。
+    recent: new Map(),
+  };
+  const ECHO_WINDOW_MS = 10000;
+
+  function rememberWrite(key, value) {
+    const now = Date.now();
+    const list = (pageStore.recent.get(key) || []).filter(w => now - w.at < ECHO_WINDOW_MS);
+    list.push({ json: JSON.stringify(value), at: now });
+    pageStore.recent.set(key, list.slice(-20));
+  }
+
+  function isOwnEcho(key, value) {
+    const now = Date.now();
+    const json = JSON.stringify(value);
+    return (pageStore.recent.get(key) || []).some(w => now - w.at < ECHO_WINDOW_MS && w.json === json);
+  }
+
+  function storeGet(key) {
+    if (pageStore.ext) return pageStore.mem.has(key) ? pageStore.mem.get(key) : null;
+    try {
+      const raw = localStorage.getItem(key);
+      return raw == null ? null : JSON.parse(raw);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function storeSet(key, value) {
+    if (pageWiped) return;
+    if (!pageStore.ext) {
+      try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* ignore */ }
+      return;
+    }
+    pageStore.mem.set(key, value);
+    if (!pageStore.ready) return;
+    rememberWrite(key, value);
+    kvWrite(key, 1);
+  }
+
+  // 寫入失敗（擴充功能剛重載、橋接重新注入中）重送一次，送的是記憶體裡**最新**的
+  // 值 —— 期間可能又改過，不能把舊的那份補寫回去。
+  function kvWrite(key, retries) {
+    kvRequest({ op: 'set', items: { [key]: pageStore.mem.get(key) } }).then((res) => {
+      if (res && res.ok) return;
+      if (retries > 0 && !pageWiped && pageStore.mem.has(key)) setTimeout(() => kvWrite(key, retries - 1), 500);
+      else console.warn('[EchoLoop] 寫不進擴充功能儲存：', key, res && res.code);
+    });
+  }
+
+  const kvPending = new Map();
+  let kvSeq = 0;
+  const KV_TIMEOUT_MS = 1500;
+
+  function kvRequest(req, timeoutMs = KV_TIMEOUT_MS) {
+    return new Promise((resolve) => {
+      const reqId = `kv-${Date.now()}-${kvSeq++}`;
+      const done = (res) => {
+        if (!kvPending.has(reqId)) return;
+        kvPending.delete(reqId);
+        clearTimeout(timer);
+        resolve(res);
+      };
+      const timer = setTimeout(() => done({ ok: false, code: 'notransport' }), timeoutMs);
+      kvPending.set(reqId, done);
+      window.postMessage({ type: 'echoloop-kv-req', reqId, ...req }, location.origin);
+    });
+  }
+
+  window.addEventListener('message', (event) => {
+    if (event.source !== window) return;
+    const msg = event.data;
+    if (!msg) return;
+    if (msg.type === 'echoloop-kv-res') {
+      const done = kvPending.get(msg.reqId);
+      if (done) done(msg);
+    } else if (msg.type === 'echoloop-gloss-ready') {
+      // bridge 剛上線（兩支 content script 的順序沒有保證）：等在半路的請求就地
+      // 失敗，loadPageStore 會馬上重送，不必等滿逾時
+      for (const done of [...kvPending.values()]) done({ ok: false, code: 'reconnect' });
+    } else if (msg.type === 'echoloop-kv-changed' && pageStore.ext && pageStore.ready && !pageWiped) {
+      for (const [k, v] of Object.entries(msg.changes || {})) {
+        if (!PAGE_KEYS.includes(k) || isOwnEcho(k, v)) continue;
+        if (v == null) pageStore.mem.delete(k); else pageStore.mem.set(k, v);
+      }
+    }
+  });
+
+  // 開頁時讀一次，順便把舊版留在 localStorage 的資料搬過來（一次性）。
+  //
+  // 搬家的規則：
+  //   - 存放處已經有的鍵以存放處為準，localStorage 那份丟掉
+  //   - 存放處沒有的才從 localStorage 補，**確定寫進去之後**才從 localStorage 刪
+  //   - localStorage 的資料比上一次「刪除全部」還舊的話，整份丟掉不搬 —— 用戶刪除時
+  //     這個分頁沒開，那份資料就一直躺在這裡；搬進來等於把刪掉的東西救回來
+  const WIPE_SEEN = 'echoloop-wipe-seen';
+
+  function readLegacy() {
+    const out = {};
+    for (const k of PAGE_KEYS) {
+      try {
+        const raw = localStorage.getItem(k);
+        if (raw != null) out[k] = JSON.parse(raw);
+      } catch (e) { /* 壞掉的就不搬 */ }
+    }
+    return out;
+  }
+
+  function dropLegacy(keys) {
+    for (const k of keys) {
+      try { localStorage.removeItem(k); } catch (e) { /* ignore */ }
+    }
+  }
+
+  async function loadPageStore() {
+    if (!pageStore.ext || pageStore.ready) return pageStore.ready;
+    let res = null;
+    for (let i = 0; i < 4 && !(res && res.ok); i++) res = await kvRequest({ op: 'get' });
+    if (!res || !res.ok) {
+      // 橋接不在（擴充功能剛重載、還沒重新注入）。這一頁用預設值、什麼都不寫，
+      // 重新整理就好 —— 比寫到 localStorage 去、下次開頁才發現設定分兩邊好。
+      console.warn('[EchoLoop] 讀不到擴充功能儲存，這一頁的設定不會被記住：', res && res.code);
+      return false;
+    }
+    const values = res.values || {};
+    let legacy = readLegacy();
+    let seen = 0;
+    try { seen = Number(localStorage.getItem(WIPE_SEEN)) || 0; } catch (e) { /* 當 0 */ }
+    const epoch = Number(res.wipeEpoch) || 0;
+    if (epoch > seen) {
+      dropLegacy(Object.keys(legacy));
+      legacy = {};
+      try { localStorage.setItem(WIPE_SEEN, String(epoch)); } catch (e) { /* ignore */ }
+    }
+    const adopt = {};
+    for (const [k, v] of Object.entries(legacy)) if (!(k in values)) adopt[k] = v;
+    for (const k of PAGE_KEYS) if (k in values) pageStore.mem.set(k, values[k]);
+    for (const [k, v] of Object.entries(adopt)) pageStore.mem.set(k, v);
+    pageStore.ready = true;
+
+    const stale = Object.keys(legacy).filter(k => !(k in adopt));
+    dropLegacy(stale);
+    if (Object.keys(adopt).length) {
+      const w = await kvRequest({ op: 'set', items: adopt }, 8000);
+      if (w && w.ok) {
+        dropLegacy(Object.keys(adopt));
+        console.info('[EchoLoop] 已把設定／選段／用量從 YouTube 的 localStorage 搬進擴充功能儲存');
+      }
+      // 沒寫成功就留著 localStorage 那份，下次開頁再搬一次
+    }
+    return true;
+  }
   const SPEED_MIN = 0.1;
   const SPEED_MAX = 4.0;
   const SEEK_MIN = 0.5;
@@ -93,9 +270,8 @@
 
   function loadSettings() {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return;
-      const s = JSON.parse(raw);
+      const s = storeGet(STORAGE_KEY);
+      if (!s || typeof s !== 'object') return;
       if (typeof s.enabled === 'boolean') state.enabled = s.enabled;
       if (typeof s.speed === 'number') state.speed = clamp(s.speed, SPEED_MIN, SPEED_MAX);
       if (typeof s.seekSec === 'number') state.seekSec = normalizeSeekSec(s.seekSec);
@@ -142,7 +318,7 @@
     if (pageWiped) return;
     recordLayout();   // 版面隨時記：每次存設定都把當下的擺法寫進目前模式那一組
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      storeSet(STORAGE_KEY, {
         enabled: state.enabled,
         speed: state.speed,
         seekSec: state.seekSec,
@@ -171,10 +347,10 @@
         glossEnabled: state.glossEnabled,
         glossDailyCap: state.glossDailyCap,
         askModel: state.askModel,
-      }));
+      });
       // 這台機器上這份設定最後改動的時間。雲端那份帶 updated_at，
       // 兩邊比大小決定誰贏 —— 少了這一行就沒有東西可以比，回填會無條件蓋掉本地。
-      localStorage.setItem(STORAGE_KEY + '-at', String(Date.now()));
+      storeSet(STORAGE_KEY + '-at', Date.now());
     } catch (e) { /* ignore */ }
     queueSettingsPush();
   }
@@ -185,8 +361,7 @@
   function queueSettingsPush() {
     clearTimeout(settingsPushTimer);
     settingsPushTimer = setTimeout(() => {
-      let data = null;
-      try { data = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null'); } catch (e) { return; }
+      const data = storeGet(STORAGE_KEY);
       if (!data) return;
       cloudPush([{
         id: 'settings',
@@ -575,8 +750,8 @@
   let segSeq = 0;
 
   function readAllSegs() {
-    try { return JSON.parse(localStorage.getItem(SEG_KEY) || '{}'); }
-    catch (e) { return {}; }
+    const all = storeGet(SEG_KEY);
+    return all && typeof all === 'object' ? { ...all } : {};
   }
 
   function loadSegLoops() {
@@ -598,7 +773,7 @@
       const keys = Object.keys(all).sort((a, b) => (all[b].ts || 0) - (all[a].ts || 0));
       const trimmed = {};
       for (const k of keys.slice(0, SEG_MAX_VIDEOS)) trimmed[k] = all[k];
-      localStorage.setItem(SEG_KEY, JSON.stringify(trimmed));
+      storeSet(SEG_KEY, trimmed);
     } catch (e) { /* ignore */ }
 
     // 只推這部影片的。刪掉的那些不會從雲端消失 —— 回填時只補「本地完全沒有
@@ -618,8 +793,8 @@
     })));
   }
 
-  // 開頁時把雲端拉下來的設定與選段合併進來。這兩樣住在 youtube.com 的
-  // localStorage，service worker 碰不到，所以只能由這一側自己決定怎麼合。
+  // 開頁時把雲端拉下來的設定與選段合併進來。合併規則寫在這一側（而不是
+  // service worker）是歷史原因：這兩樣以前住在 youtube.com 的 localStorage。
   //
   // 設定用 updated_at 後寫贏（設定沒有合併的語意，兩台機器不同就是要挑一個）；
   // 選段只補「本地完全沒有這部影片」的情況，理由同 saveSegLoops 的說明。
@@ -629,9 +804,7 @@
 
   function seedLocalToCloud() {
     if (!hasCloud()) return;
-    try {
-      if (localStorage.getItem(SEEDED_KEY)) return;
-    } catch (e) { return; }
+    if (storeGet(SEEDED_KEY)) return;
 
     const items = [];
     const all = readAllSegs();
@@ -648,14 +821,13 @@
         });
       }
     }
-    let data = null;
-    try { data = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null'); } catch (e) { /* ignore */ }
+    const data = storeGet(STORAGE_KEY);
     if (data) {
       items.push({ id: 'settings', table: 'settings',
                    row: { data, updated_at: new Date().toISOString() } });
     }
     if (items.length) cloudPush(items);
-    try { localStorage.setItem(SEEDED_KEY, '1'); } catch (e) { /* ignore */ }
+    storeSet(SEEDED_KEY, 1);
   }
 
   async function pullLocalState() {
@@ -666,17 +838,12 @@
     if (!pulled) return;
 
     if (pulled.settings && pulled.settings.data) {
-      let mine = 0;
-      try {
-        mine = Number(localStorage.getItem(STORAGE_KEY + '-at') || 0);
-      } catch (e) { /* 當成沒有 */ }
+      const mine = Number(storeGet(STORAGE_KEY + '-at')) || 0;
       const theirs = Date.parse(pulled.settings.updated_at || '') || 0;
       if (theirs > mine) {
-        try {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(pulled.settings.data));
-          localStorage.setItem(STORAGE_KEY + '-at', String(theirs));
-          loadSettings();
-        } catch (e) { /* ignore */ }
+        storeSet(STORAGE_KEY, pulled.settings.data);
+        storeSet(STORAGE_KEY + '-at', theirs);
+        loadSettings();
       }
     }
 
@@ -696,7 +863,7 @@
         added += loops.length;
       }
       if (added) {
-        try { localStorage.setItem(SEG_KEY, JSON.stringify(all)); } catch (e) { /* ignore */ }
+        storeSet(SEG_KEY, all);
         loadSegLoops();
       }
     }
@@ -1416,11 +1583,12 @@
 
   // ---------- 刪除全部之後：清掉這一頁自己的資料 ----------
   //
-  // 設定、選段、用量住在 youtube.com 的 localStorage，service worker 碰不到。設定頁
-  // 刪除時只在 chrome.storage 寫下 wipeEpoch；這裡拿它跟上次清過的時間比，比較新
-  // 就清。兩個時機：bridge.js 即時轉告（分頁開著的時候），以及下次載入時探測橋接
-  // （刪除當下沒開 YouTube 的話，舊資料要等到這時才清得到）。
-  const WIPE_SEEN_KEY = 'echoloop-wipe-seen';
+  // 擴充功能儲存裡的設定、選段、用量由 background 直接刪掉；這裡要處理的是
+  // 這一頁記憶體裡還留著的那份（不能再寫回去），以及 localStorage 裡的舊資料
+  // （iOS／userscript 的正本，或擴充功能裡還沒搬家的那份）。設定頁刪除時在
+  // chrome.storage 寫下 wipeEpoch；這裡拿它跟上次清過的時間比，比較新就清。
+  // 兩個時機：bridge.js 即時轉告（分頁開著的時候），以及下次載入時探測橋接。
+  const WIPE_SEEN_KEY = WIPE_SEEN;
 
   async function checkWipe() {
     const res = await callBridge({ type: 'wipeEpoch' }, 8000);
@@ -1444,6 +1612,8 @@
       for (const k of keys) localStorage.removeItem(k);
       localStorage.setItem(WIPE_SEEN_KEY, String(epoch));
     } catch (e) { /* localStorage 被停用就沒有東西可清 */ }
+    // 記憶體副本不必在這裡清：background 先刪鍵、才寫 wipeEpoch，刪鍵的變動
+    // 已經經 echoloop-kv-changed 先到、把副本清掉了
     // 舊版詞義快取（擴充功能裡已經搬走，但搬家前那份可能還在）
     try { indexedDB.deleteDatabase(IDB_NAME); } catch (e) { /* ignore */ }
     toast('EchoLoop：你的資料已刪除。重新整理這一頁之前，這一頁不會再記錄任何東西');
@@ -2958,12 +3128,8 @@
 
   function readUsage() {
     const today = new Date().toISOString().slice(0, 10);
-    let u;
-    try {
-      u = JSON.parse(localStorage.getItem(USAGE_KEY) || '{}');
-    } catch (e) {
-      u = {};
-    }
+    const stored = storeGet(USAGE_KEY);
+    const u = stored && typeof stored === 'object' ? { ...stored } : {};
     const total = {
       totalUsd: Number(u.totalUsd) || 0,
       totalCalls: Number(u.totalCalls) || 0,
@@ -2996,9 +3162,7 @@
       u.inTok += usage.input_tokens || 0;
       u.outTok += usage.output_tokens || 0;
     }
-    if (!pageWiped) {
-      try { localStorage.setItem(USAGE_KEY, JSON.stringify(u)); } catch (e) { /* ignore */ }
-    }
+    if (!pageWiped) storeSet(USAGE_KEY, u);
     updateUsageLabel();
 
     const clientId = newId();
@@ -6595,6 +6759,7 @@
   }
 
   function onNavigate() {
+    if (!booted) return;   // 還在等設定讀回來；讀完會自己 initPage
     teardownPageState();
     resetDockObserver();
     if (isWatchPage()) {
@@ -6627,7 +6792,7 @@
     window.addEventListener('popstate', check);
   }
 
-  loadSettings();
+  if (!IS_EXT) loadSettings();
   installNetworkHooks();
   // 註冊在 window 的 capture 階段：capture 的傳遞順序是 window → document → target，
   // 所以這裡一定早於任何掛在 document 上的 capture listener。同一節點上的
@@ -6655,7 +6820,6 @@
   });
   // 這一條不延遲：一有 resize 就先凍結版面記錄（理由見 recordLayout 上方）
   window.addEventListener('resize', () => { if (!IS_MOBILE_YT) freezeLayoutRecord(); });
-  initLayoutMode();
   document.addEventListener('pointerdown', onPickOutside, true);
   document.addEventListener('pointerdown', onSettingsOutside, true);
   if (!IS_MOBILE_YT) {
@@ -6669,12 +6833,22 @@
   } else {
     document.addEventListener('yt-navigate-finish', onNavigate);
   }
-  initPage();
+  // 擴充功能裡要先等設定從 chrome.storage 讀回來才建面板（bridge.js 直接讀 storage，
+  // 不必叫醒 service worker，平常是幾毫秒的事）。沒等的話面板先用預設值畫一次、
+  // 再跳到用戶的位置與大小。
+  let booted = false;
+  const pageStoreLoaded = loadPageStore().catch(() => false).then((ok) => {
+    if (IS_EXT) loadSettings();
+    initLayoutMode();
+    booted = true;
+    initPage();
+    return ok;
+  });
 
   // 雲端拉下來的設定與選段，開頁時合併一次。放在 initPage 之後而不是之前：
   // 探測橋接要好幾秒，擋在前面等於每次開 YouTube 都晚幾秒才有面板，
   // 而這件事晚一點做完全沒差（合併完會自己重畫）。
-  probeBridge().then(() => pullLocalState()).catch(() => {});
+  pageStoreLoaded.then(() => probeBridge()).then(() => pullLocalState()).catch(() => {});
 
   // 給 background（工具列圖示）呼叫：停用中 → 重新啟用；啟用中 → 開關面板
   window.__echoloopTogglePanel = () => {
@@ -6712,5 +6886,7 @@
     nativeBridge: Boolean(nativeBridge),
     // 刪除之後的頁面清理（tools/test_wipe_page.js）
     checkWipe, saveSettings, get pageWiped() { return pageWiped; },
+    // 頁面資料存放處（tools/test_page_store.js）
+    pageStore, pageStoreLoaded, storeGet, readAllSegs,
   };
 })();
