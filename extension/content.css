@@ -1824,6 +1824,13 @@
   color: #c4b5fd;
 }
 
+/* 「選取字幕」按下後（圈字中）：藍底配白字。預設 .el-btn-on 的深色字在這顆小鈕上
+   跟藍底糊在一起，不好認出是「已按下」 */
+#el-ask-pick.el-btn-on,
+#el-ask-pick.el-btn-on:hover {
+  color: #fff;
+}
+
 .el-ai-btn.el-btn-on,
 .el-ai-btn.el-btn-on:hover {
   background: linear-gradient(135deg, #8b5cf6, #d946ef);
