@@ -1939,6 +1939,7 @@
   //
   // 單片層只在有 bridge 時存在。沒有 bridge 就沒有 LLM 路徑，也就沒有東西要快取。
 
+  // 舊版用來記「搬過了」的旗標。現在不靠它（理由見 migrateIdbOnce），看到就清掉
   const MIGRATED_KEY = 'echoloop-gloss-migrated';
   const CACHE_TIMEOUT_MS = 20000;
 
@@ -1947,21 +1948,55 @@
     return (glossState.hasBridge === true && glossState.bridgeStore) ? 'ext' : 'idb';
   }
 
-  // 把舊的 IndexedDB 資料搬進擴充功能空間。合併式寫入，重跑不會有副作用 ——
-  // 所以旗標存在 localStorage（會跟著網站資料一起被清掉）也無所謂。
+  // 把舊的 IndexedDB 資料搬進擴充功能空間，**確定寫進去之後**整個刪掉。
+  //
+  // 以前搬完只立一個旗標、IndexedDB 原封不動：用戶的詞義就一直留在 youtube.com 的
+  // origin 裡（YouTube 的頁面腳本讀得到，移除擴充功能也不會消失），而設定頁的
+  // 匯出與刪除都看不到它。
+  //
+  // 不再靠旗標判斷搬過沒：擴充功能儲存出問題時，cachePutMany 會退回寫 IndexedDB，
+  // 旗標說「搬過了」的話那些字就永遠搬不過來、接著被刪掉 —— 付過錢的詞義就沒了。
+  // 每次開頁都看一眼資料庫在不在，在就搬、搬完就刪；不在的話什麼都不做（不會因為
+  // 打開它而又建出一個空的）。
   async function migrateIdbOnce() {
     if (glossState.migrated || cacheBackend() !== 'ext') return;
     glossState.migrated = true;
-    try {
-      if (localStorage.getItem(MIGRATED_KEY) === '1') return;
-    } catch (e) { /* 讀不到就當作沒搬過 */ }
+    try { localStorage.removeItem(MIGRATED_KEY); } catch (e) { /* ignore */ }
+    if (!(await idbExists())) return;
     const rows = await idbGetAll();
     if (rows.length) {
       const res = await callBridge({ type: 'cachePut', entries: rows }, 60000);
       if (!res || !res.ok) { glossState.migrated = false; return; }
       console.info(`[EchoLoop] 已將 ${rows.length} 筆舊 IndexedDB 快取搬進擴充功能儲存空間`);
     }
-    try { localStorage.setItem(MIGRATED_KEY, '1'); } catch (e) { /* ignore */ }
+    if (await idbDrop()) console.info('[EchoLoop] 已刪除 youtube.com 上的舊 IndexedDB 詞義快取');
+  }
+
+  async function idbExists() {
+    try {
+      if (typeof indexedDB.databases !== 'function') return true;   // 問不到就當作在，打開來看
+      return (await indexedDB.databases()).some(d => d && d.name === IDB_NAME);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // 先關掉這一頁自己開著的連線：deleteDatabase 會等所有連線關閉才動手，
+  // 自己握著一條的話它就一直卡在 blocked。
+  async function idbDrop() {
+    try {
+      const db = idbPromise ? await idbPromise : null;
+      if (db) db.close();
+    } catch (e) { /* ignore */ }
+    idbPromise = null;
+    return new Promise((resolve) => {
+      let req;
+      try { req = indexedDB.deleteDatabase(IDB_NAME); } catch (e) { resolve(false); return; }
+      req.onsuccess = () => resolve(true);
+      req.onerror = () => resolve(false);
+      // 別的 YouTube 分頁還開著同一個資料庫：刪除排在那裡，那些分頁關掉就會完成
+      req.onblocked = () => resolve(false);
+    });
   }
 
   // 回傳 Map：word → { g, v }
@@ -6888,5 +6923,7 @@
     checkWipe, saveSettings, get pageWiped() { return pageWiped; },
     // 頁面資料存放處（tools/test_page_store.js）
     pageStore, pageStoreLoaded, storeGet, readAllSegs,
+    // 舊 IndexedDB 的搬家與刪除（tools/test_idb_cleanup.js）
+    migrateIdbOnce,
   };
 })();
