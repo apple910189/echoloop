@@ -192,6 +192,7 @@
   }
   const SPEED_MIN = 0.1;
   const SPEED_MAX = 4.0;
+  const SPEED_STEP = 0.05; // 按鈕、S/D、Shift+↑/↓ 每階的速度差
   const SEEK_MIN = 0.5;
   const SEEK_MAX = 30;
   const SEEK_STEP = 0.5;  // 跳轉秒數的最小間隔：0.5, 1, 1.5, 2, …
@@ -5169,13 +5170,13 @@
     // 速度列
     const speedRow = el('div', 'el-row');
     const speedDown = el('button', 'el-btn', '−');
-    speedDown.title = '減速 0.1（快捷鍵 S 或 Shift+↓）';
-    speedDown.addEventListener('click', () => setSpeed(state.speed - 0.1));
+    speedDown.title = '減速 0.05（快捷鍵 S 或 Shift+↓）';
+    speedDown.addEventListener('click', () => setSpeed(state.speed - SPEED_STEP));
     const speedVal = el('span', 'el-speed-val');
     speedVal.id = 'el-speed-val';
     const speedUp = el('button', 'el-btn', '＋');
-    speedUp.title = '加速 0.1（快捷鍵 D 或 Shift+↑）';
-    speedUp.addEventListener('click', () => setSpeed(state.speed + 0.1));
+    speedUp.title = '加速 0.05（快捷鍵 D 或 Shift+↑）';
+    speedUp.addEventListener('click', () => setSpeed(state.speed + SPEED_STEP));
     const speedReset = el('button', 'el-btn', '1x');
     speedReset.title = '恢復 1.0x（快捷鍵 R）';
     speedReset.addEventListener('click', () => setSpeed(1));
@@ -6768,19 +6769,19 @@
 
     const key = shortcutKey(e);
     if (!key) return;
-    const step = e.shiftKey ? 0.5 : 0.1;
+    const step = e.shiftKey ? 0.5 : SPEED_STEP;
     let handled = true;
     switch (key) {
       case 'arrowleft': seekBy(-state.seekSec); break;
       case 'arrowright': seekBy(state.seekSec); break;
       case 'z': seekBy(-state.seekSec); break;
       case 'x': seekBy(state.seekSec); break;
-      // Shift+↑/↓ 調速度（每階 0.1，與 S/D 相同）；不加 Shift 調跳轉秒數
+      // Shift+↑/↓ 調速度（每階 SPEED_STEP，與 S/D 相同）；不加 Shift 調跳轉秒數
       case 'arrowup':
-        if (e.shiftKey) setSpeed(state.speed + 0.1); else adjustSeekSec(SEEK_STEP);
+        if (e.shiftKey) setSpeed(state.speed + SPEED_STEP); else adjustSeekSec(SEEK_STEP);
         break;
       case 'arrowdown':
-        if (e.shiftKey) setSpeed(state.speed - 0.1); else adjustSeekSec(-SEEK_STEP);
+        if (e.shiftKey) setSpeed(state.speed - SPEED_STEP); else adjustSeekSec(-SEEK_STEP);
         break;
       case 's': setSpeed(state.speed - step); break;
       case 'd': setSpeed(state.speed + step); break;
