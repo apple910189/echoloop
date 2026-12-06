@@ -5567,8 +5567,9 @@
     powerBtn.addEventListener('click', () => setEnabled(false));
     const hideBtn = el('button', 'el-btn el-close-btn el-hide-btn');
     hideBtn.appendChild(eyeOffIcon());
-    hideBtn.title = IS_MOBILE_YT ? '收合面板（點右下角浮球展開）' : '收合面板（縮成一顆 EL 圓鈕，點它展開）';
+    hideBtn.title = IS_MOBILE_YT ? '收合面板（點右下角浮球展開）' : '收合面板（游標碰到就縮成一顆 EL 圓鈕，碰到圓鈕再展開）';
     hideBtn.addEventListener('click', () => collapsePanel(true));
+    hoverToggle(hideBtn, () => collapsePanel(true));
     const btns = el('div', 'el-panel-btns');
     if (IS_MOBILE_YT) {
       // 手機版把「字幕／AI」從獨立一列搬到標題列。dock 的高度是跟影片搶來的，
@@ -6698,6 +6699,7 @@
     }
     state.panelCollapsed = next;
     state.panelHidden = false;  // 圓鈕點下去要看得到面板，別被整體隱藏擋住
+    lockHoverUntilAway();       // 另一顆鈕會生在游標底下，別讓它馬上又開合回去
     saveSettings();
     applyPanelVisibility();
   }
@@ -6757,6 +6759,46 @@
   // 收合後的 EL 圓鈕（桌面版；手機版用右下角的浮球）
   const MINI_SIZE = 34;
 
+  // 眼睛鈕與 EL 圓鈕：游標碰到就開合（桌面版、只認滑鼠，觸控照舊用點的）。
+  //
+  // 兩顆鈕刻意擺在同一個點（見 alignPanelToMini），所以一觸發，另一顆就正好生在
+  // 游標底下 —— 不擋的話會收、開、收、開一直閃。開合之後先鎖住，游標真的離開
+  // 這兩顆鈕才解鎖。用 pointermove 判斷而不是等 pointerleave：新節點出現在靜止的
+  // 游標底下時不一定會收到 enter，自然也不會有 leave，鎖就永遠解不開。
+  //
+  // 停留 HOVER_DWELL 才算數：只是滑過去（游標往影片進度條移動途中擦到）不該開合；
+  // 按下去就取消，圓鈕按住拖走時不會先展開。
+  const HOVER_DWELL = 120;
+  let hoverLocked = false;
+
+  function lockHoverUntilAway() {
+    if (IS_MOBILE_YT || hoverLocked) return;
+    hoverLocked = true;
+    const onMove = (e) => {
+      const t = e.target;
+      if (t && t.closest && t.closest('.el-mini, .el-hide-btn')) return;
+      hoverLocked = false;
+      window.removeEventListener('pointermove', onMove, true);
+    };
+    window.addEventListener('pointermove', onMove, true);
+  }
+
+  function hoverToggle(node, action) {
+    if (IS_MOBILE_YT) return;
+    let timer = null;
+    const cancel = () => { clearTimeout(timer); timer = null; };
+    node.addEventListener('pointerenter', (e) => {
+      if (e.pointerType !== 'mouse' || e.buttons || hoverLocked) return;
+      cancel();
+      timer = setTimeout(() => {
+        timer = null;
+        if (!hoverLocked && node.isConnected) action();
+      }, HOVER_DWELL);
+    });
+    node.addEventListener('pointerleave', cancel);
+    node.addEventListener('pointerdown', cancel);
+  }
+
   function miniAnchor(panel) {
     const btn = panel.querySelector('.el-hide-btn');
     if (btn) {
@@ -6800,8 +6842,9 @@
       mini = el('button', 'el-mini', 'EL');
       mini.id = 'el-mini';
       mini.classList.toggle('el-ai-mode', state.aiMode);
-      mini.title = '點一下展開面板；按住可拖走';
+      mini.title = '游標碰到就展開面板；按住可拖走';
       mini.addEventListener('click', () => collapsePanel(false));
+      hoverToggle(mini, () => collapsePanel(false));
       // 圓鈕自己就是拖曳把手；搬到哪，展開後的面板就跟到哪（見 alignPanelToMini）
       makeDraggable(mini, mini, {
         onDrop: () => {

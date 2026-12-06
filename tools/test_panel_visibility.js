@@ -80,6 +80,7 @@ const HARNESS = `
   // 圓鈕的定位要量真的版面，這裡只看顯示狀態
   function miniAnchor() { return { left: 0, top: 0 }; }
   function alignPanelToMini() {}
+  function lockHoverUntilAway() {}
 `;
 
 const api = new Function(`
