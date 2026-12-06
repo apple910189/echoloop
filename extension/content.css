@@ -1806,6 +1806,31 @@
   background-image: linear-gradient(180deg, rgba(139, 92, 246, 0.14), rgba(139, 92, 246, 0.05));
 }
 
+/* 字幕那半的標題列跟提問標題列同一套紫色漸層：上下兩條標題列一致，
+   整塊工作區才讀得出是「同一個狀態」，而不是只有下半變了 */
+#el-sidebar.el-ai-mode .el-sidebar-header {
+  background: linear-gradient(90deg, rgba(139, 92, 246, 0.55), rgba(217, 70, 239, 0.3));
+  border-bottom-color: rgba(196, 181, 253, 0.5);
+}
+
+#el-sidebar.el-ai-mode .el-sidebar-title {
+  color: #fff;
+  letter-spacing: 0.02em;
+}
+
+#el-sidebar.el-ai-mode .el-sidebar-title::before {
+  content: "✦ ";
+}
+
+#el-sidebar.el-ai-mode .el-sidebar-header input[type="checkbox"] {
+  accent-color: #a78bfa;
+}
+
+#el-sidebar.el-ai-mode .el-sidebar-tools {
+  background: rgba(139, 92, 246, 0.1);
+  border-bottom-color: rgba(167, 139, 250, 0.3);
+}
+
 /* 挑字的標示從藍換紫（選段仍是藍：那是另一種模式） */
 .el-sidebar.el-ai-mode.el-picking .el-w,
 .el-sidebar.el-ai-mode.el-picking .el-w-skip {
