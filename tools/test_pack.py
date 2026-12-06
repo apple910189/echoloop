@@ -41,14 +41,18 @@ def jwt(role):
     return f"{enc({'alg': 'HS256'})}.{enc({'role': role})}.sig"
 
 
-def fixture(tmp, supabase_role="anon", dev_key=True):
+def zip_manifest(path):
+    return json.loads(zipfile.ZipFile(path).read("manifest.json"))
+
+
+def fixture(tmp, supabase_role="anon", dev_key=True, url="https://example.supabase.co"):
     src = tmp / "extension"
     shutil.copytree(EXT, src, ignore=shutil.ignore_patterns("dev-key.json", "supabase.json"))
     if dev_key:
         (src / "data" / "dev-key.json").write_text(json.dumps({"key": FAKE_DEV}))
     if supabase_role:
         (src / "data" / "supabase.json").write_text(
-            json.dumps({"url": "https://example.supabase.co", "anonKey": jwt(supabase_role)}))
+            json.dumps({"url": url, "anonKey": jwt(supabase_role)}))
     return src
 
 
@@ -82,6 +86,30 @@ def main():
         check("同樣的內容打兩次，bytes 一模一樣",
               first and out.exists() and out.read_bytes() == first)
 
+        print("權限：包裡只連得到這一個 Supabase 專案")
+        hosts = zip_manifest(out)["host_permissions"]
+        check("萬用字元換成 supabase.json 那個專案", "https://example.supabase.co/*" in hosts, hosts)
+        check("包裡沒有 *.supabase.co", not any("*.supabase" in h for h in hosts), hosts)
+        check("YouTube 與 Anthropic 的權限原樣保留",
+              "*://www.youtube.com/*" in hosts and "https://api.anthropic.com/*" in hosts, hosts)
+        repo = json.loads((EXT / "manifest.json").read_text())
+        check("repo 裡的 manifest 沒被改", "https://*.supabase.co/*" in repo["host_permissions"])
+        check("不要求 activeTab", "activeTab" not in zip_manifest(out)["permissions"],
+              zip_manifest(out)["permissions"])
+
+        print("supabase.json 的網址不是 https")
+        src = fixture(tmp / "http", url="http://example.supabase.co")
+        r, err = try_pack(src, tmp / "http.zip", include_cloud=True)
+        check("拒絕", err and "https" in err, err)
+
+        print("有人在 manifest 手動多加了一個 Supabase 專案")
+        src = fixture(tmp / "extra")
+        mf = json.loads((src / "manifest.json").read_text())
+        mf["host_permissions"].append("https://other.supabase.co/*")
+        (src / "manifest.json").write_text(json.dumps(mf, ensure_ascii=False, indent=2) + "\n")
+        r, err = try_pack(src, tmp / "extra.zip", include_cloud=True)
+        check("拒絕", err and "other.supabase.co" in err, err)
+
         print("金鑰被貼進別的檔案")
         src = fixture(tmp / "leak")
         js = src / "background.js"
@@ -106,6 +134,8 @@ def main():
         try_pack(src2, tmp / "nc2.zip", include_cloud=False)
         check("--no-cloud 時就算有 supabase.json 也不打包",
               "data/supabase.json" not in zipfile.ZipFile(tmp / "nc2.zip").namelist())
+        hosts = zip_manifest(tmp / "nc2.zip")["host_permissions"]
+        check("--no-cloud 時 Supabase 權限整條拿掉", not any("supabase" in h for h in hosts), hosts)
 
         print("被引用的檔案不見了")
         src = fixture(tmp / "missing")

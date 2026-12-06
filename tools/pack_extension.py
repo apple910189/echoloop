@@ -21,6 +21,12 @@
   5. 沒有 data/supabase.json 又沒給 --no-cloud（上架版沒有雲端是個決定，不是意外）
   6. manifest、background.js、options.html 引用到的檔案不在包裡
      （少一個檔案，症狀是用戶端某個功能靜靜失效，商店審核不會幫你抓）
+  7. supabase.json 的網址不是 https
+
+包裡的 manifest 跟 repo 裡的差一處：host_permissions 的 `https://*.supabase.co/*`
+換成 supabase.json 裡那個專案的網址（--no-cloud 時整條拿掉）。萬用字元等於要求存取
+「所有 Supabase 專案」，審核會問，用戶也看不出外掛到底連到哪裡。repo 裡留著萬用字元，
+是因為開發時換專案只要重跑 sync_supabase.py，不必去改 manifest。
 
 zip 寫完之後會重新打開再檢查一次 —— 檢查的是真正要交出去的那個檔案，
 不是「應該會被寫進去的清單」。
@@ -33,6 +39,7 @@ import re
 import subprocess
 import sys
 import zipfile
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 from sync_supabase import check_key  # noqa: E402
@@ -57,6 +64,9 @@ SUPABASE = "data/supabase.json"
 
 # 固定時間戳：同一份內容打兩次包，zip 的 bytes 一模一樣，比對得出有沒有變
 ZIP_TIME = (2020, 1, 1, 0, 0, 0)
+
+# repo 的 manifest 裡代表「雲端」的那條 host permission
+SUPABASE_WILDCARD = "https://*.supabase.co/*"
 
 
 class PackError(Exception):
@@ -101,6 +111,39 @@ def check_supabase(data):
     if err:
         raise PackError(f"{SUPABASE} 的金鑰不能上架：{err}")
     return conf["url"]
+
+
+def project_host(url):
+    u = urlsplit(url)
+    if u.scheme != "https" or not u.hostname:
+        raise PackError(f"{SUPABASE} 的 url 要是 https：{url}")
+    return f"https://{u.hostname}/*"
+
+
+def narrow_manifest(data, project_url):
+    """把 Supabase 的萬用字元換成實際專案（project_url 為 None 時拿掉）。回傳新的 bytes。"""
+    manifest = json.loads(data)
+    hosts = []
+    for h in manifest.get("host_permissions", []):
+        if h == SUPABASE_WILDCARD:
+            if project_url:
+                hosts.append(project_host(project_url))
+        else:
+            hosts.append(h)
+    manifest["host_permissions"] = hosts
+    return (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+
+def check_hosts(manifest_data, project_url):
+    """包裡的 manifest：雲端只能連到 project_url 那一個專案；沒雲端就一條都不能有。
+
+    比對的是「含 supabase 字樣的每一條」，不只是萬用字元那條 —— 有人手動在 manifest
+    多加一個別的專案，這裡一樣要擋。"""
+    hosts = json.loads(manifest_data).get("host_permissions", [])
+    cloud = [h for h in hosts if "supabase" in h]
+    want = [project_host(project_url)] if project_url else []
+    if cloud != want:
+        raise PackError(f"manifest 的 Supabase 權限是 {cloud or '（無）'}，應該是 {want or '（無）'}")
 
 
 def referenced(names, read):
@@ -149,6 +192,7 @@ def pack(src, out, include_cloud, expect_version=None):
             raise PackError(f"沒有 {SUPABASE}：上架版會沒有雲端同步。"
                             "要接雲端就跑 python3 tools/sync_supabase.py；確定不要就加 --no-cloud")
         project = check_supabase(contents[SUPABASE])
+    contents["manifest.json"] = narrow_manifest(contents["manifest.json"], project)
 
     missing = referenced(set(contents), contents.__getitem__)
     if missing:
@@ -163,7 +207,7 @@ def pack(src, out, include_cloud, expect_version=None):
                 info.compress_type = zipfile.ZIP_DEFLATED
                 info.external_attr = 0o644 << 16
                 z.writestr(info, contents[name])
-        verify(tmp, include_cloud)
+        verify(tmp, include_cloud, project)
         tmp.replace(out)
     finally:
         if tmp.exists():
@@ -173,9 +217,10 @@ def pack(src, out, include_cloud, expect_version=None):
             "project": project}
 
 
-def verify(zip_path, include_cloud):
+def verify(zip_path, include_cloud, project):
     """重新打開寫好的 zip，用同一套規則再檢查一次。"""
     with zipfile.ZipFile(zip_path) as z:
+        check_hosts(z.read("manifest.json"), project)
         names = set(z.namelist())
         leaked = sorted(n for n in names if n in NEVER or n.endswith("dev-key.json"))
         if leaked:
