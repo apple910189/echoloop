@@ -1380,6 +1380,33 @@
     bridgePending.clear();
   });
 
+  // 金鑰換了（iOS 由 Swift 回呼，桌面版由 bridge.js 轉告設定頁的變動）。
+  // 不必重開 app、不必重新整理分頁就生效，靠的就是這裡。
+  function applyKeyChange(hasKey) {
+    const had = glossState.hasKey;
+    glossState.hasKey = Boolean(hasKey);
+    glossState.disabled = false;   // 換了新金鑰，先前的驗證失敗不算數
+    updateKeyRow();
+    toast(hasKey ? 'EchoLoop：金鑰已設定' : 'EchoLoop：金鑰已清除');
+    // 剛有金鑰：這部影片還沒查的字現在就補查，不用等使用者換影片
+    if (hasKey && !had && state.glossEnabled && state.cues.length) prepareGlossary();
+  }
+
+  // 桌面版：bridge.js 只說「userApiKey 變了」，有沒有金鑰要問 service worker ——
+  // 開發者金鑰優先，光看那一個鍵判斷不出來。
+  window.addEventListener('message', async (event) => {
+    if (event.source !== window) return;
+    const msg = event.data;
+    if (!msg || msg.type !== 'echoloop-key-changed') return;
+    const res = await callBridge({ type: 'getKeyState' }, 8000);
+    if (res && res.ok && Boolean(res.hasKey) !== glossState.hasKey) applyKeyChange(res.hasKey);
+    else if (res && res.ok) {
+      // 有沒有沒變（例如換了另一把），但先前的驗證失敗不該再擋著
+      glossState.disabled = false;
+      updateKeyRow();
+    }
+  });
+
   // ---------- iOS：原生橋接 ----------
   //
   // iOS app 是 WKWebView 殼，沒有擴充功能、也沒有 bridge.js，所以 postMessage 那條路
@@ -1472,12 +1499,7 @@
     }
 
     // Swift 存好（或清掉）金鑰之後回呼，省掉「設定完要重開 app」這一步
-    window.__echoloopNative.keyChanged = (hasKey) => {
-      glossState.hasKey = Boolean(hasKey);
-      glossState.disabled = false;   // 換了新金鑰，先前的驗證失敗不算數
-      updateKeyRow();
-      toast(hasKey ? 'EchoLoop：金鑰已設定' : 'EchoLoop：金鑰已清除');
-    };
+    window.__echoloopNative.keyChanged = (hasKey) => applyKeyChange(hasKey);
 
     console.info('[EchoLoop] 使用 iOS 原生橋接：金鑰在 app 端，快取走 IndexedDB');
     return { call, promptKey };
@@ -1918,9 +1940,9 @@
     if (!glossState.hasKey) {
       return nativeBridge
         ? '請先在 EchoLoop app 裡輸入 Anthropic API 金鑰（右下角面板的 ⋯ → 金鑰）'
-        : '請先設定金鑰：.env 加 ANTHROPIC_API_KEY，再跑 tools/sync_key.py';
+        : '請先到 EchoLoop 設定頁輸入 Anthropic API 金鑰（⚙ → 金鑰）';
     }
-    if (glossState.disabled) return '金鑰驗證失敗，請檢查 .env';
+    if (glossState.disabled) return '金鑰驗證失敗，請到 EchoLoop 設定頁檢查金鑰';
     if (Date.now() < glossState.pausedUntil) return '查詢暫停中（速率限制）';
     if (!checkDailyCap()) return '已達今日查詢上限';
     return null;
@@ -2745,7 +2767,7 @@
 
     if (glossState.disabled) { setGlossStatus('詞義：已停用'); return; }
     if (!glossState.hasKey) {
-      setGlossStatus(`詞義：需設定 .env 金鑰（${missing.length} 個字待查）`);
+      setGlossStatus(`詞義：需設定 API 金鑰（${missing.length} 個字待查）`);
       return;
     }
     if (Date.now() < glossState.pausedUntil) { setGlossStatus('詞義：暫停中（速率限制）'); return; }
@@ -4217,7 +4239,7 @@
       askState.messages.push({
         role: 'assistant',
         text: `（回答失敗${code ? '：' + code : ''}）${detail ? '\n' + detail : ''}`
-          + (code === 'auth' ? '\n請檢查 .env 的 ANTHROPIC_API_KEY，再跑 tools/sync_key.py' : '')
+          + (code === 'auth' ? '\n金鑰驗證失敗：請到 EchoLoop 設定頁檢查金鑰（⚙ → 金鑰）' : '')
           + (code === 'rate' ? '\n速率限制，稍等一下再問一次' : ''),
         error: true,
       });
@@ -4964,7 +4986,24 @@
     subSizeRow.append(el('span', 'el-label', '字幕字級'), ...sizeCtl('textSize', '字幕', 'sub'));
     const askSizeRow = el('div', 'el-row');
     askSizeRow.append(el('span', 'el-label', 'AI 字級'), ...sizeCtl('askTextSize', 'AI 提問', 'ask'));
-    if (!IS_MOBILE_YT) buildSettings([alphaRow, subSizeRow, askSizeRow]);
+    // 金鑰列（桌面版）：只顯示有沒有，按「設定」開擴充功能的設定頁。金鑰只能在那一頁
+    // 輸入 —— 這個面板跑在 YouTube 頁面裡，打在這裡的東西 YouTube 的腳本讀得到。
+    const settingsRows = [alphaRow, subSizeRow, askSizeRow];
+    if (!nativeBridge) {
+      const keyRow = el('div', 'el-row');
+      const keyStatus = el('span', 'el-gloss-usage');
+      keyStatus.id = 'el-key-status';
+      const keyBtn = el('button', 'el-btn el-btn-sm', '設定');
+      keyBtn.title = '開啟 EchoLoop 設定頁，輸入你的 Anthropic API 金鑰';
+      keyBtn.addEventListener('click', () => {
+        callBridge({ type: 'openOptions' }, 5000).then((res) => {
+          if (!res || !res.ok) toast('EchoLoop：開不了設定頁，請從擴充功能選單的「選項」進入');
+        });
+      });
+      keyRow.append(el('span', 'el-label', '金鑰'), keyBtn, keyStatus);
+      settingsRows.push(keyRow);
+    }
+    if (!IS_MOBILE_YT) buildSettings(settingsRows);
 
     // 詞義列
     const glossRow = el('div', 'el-row');
@@ -5068,9 +5107,7 @@
     more.id = 'el-panel-more';
     more.append(glossRow, statusRow, cacheRow);
 
-    // 金鑰列只在 iOS app 裡出現。桌面版的金鑰來自 .env + sync_key.py，面板上放一顆
-    // 按鈕反而會讓人以為那裡也能設定 —— 先前就是為了這個原因把面板的金鑰欄拿掉的
-    // （見 background.js 的 getKey 說明）。app 沒有 .env，所以只有這裡需要入口。
+    // iOS app 的金鑰列放在手機版的進階區；桌面版的在 ⚙ 設定面板（見上方 settingsRows）。
     if (nativeBridge) {
       const keyRow = el('div', 'el-row');
       const keyStatus = el('span', 'el-gloss-usage');
@@ -5687,6 +5724,8 @@
     const show = open != null ? open : box.style.display === 'none';
     box.style.display = show ? '' : 'none';
     if (btn) btn.classList.toggle('el-btn-open', show);
+    // 金鑰列要有答案：詞義關著的話從來沒人探測過 bridge
+    if (show && glossState.hasBridge !== true) probeBridge().then(updateKeyRow);
     if (!show || !btn) return;
     const b = btn.getBoundingClientRect();
     const w = box.offsetWidth;
@@ -5814,6 +5853,9 @@
   function updateKeyRow() {
     const node = document.getElementById('el-key-status');
     if (!node) return;
+    // 還沒探測過就說「尚未設定」是錯的 —— 詞義關著的時候根本不會去探測
+    if (glossState.hasBridge === null && !nativeBridge) { node.textContent = '確認中…'; return; }
+    if (glossState.hasBridge === false && !nativeBridge) { node.textContent = '無法確認'; return; }
     node.textContent = glossState.hasKey ? '已設定' : '尚未設定';
   }
 

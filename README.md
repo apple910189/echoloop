@@ -61,6 +61,7 @@ Chrome MV3 extension，位於 `extension/`，content script 以 MAIN world 注�
    v0.38.0 起與字幕同在一個工作區
 9. ✅ 帳號與雲端紀錄：提問留得住、可回頭翻，花費一筆一筆記（見下方「帳號與雲端紀錄」）
 10. ✅ 紀錄儀表板：`python3 tools/dashboard.py`，搜尋歷史與花費明細（見下方「紀錄儀表板」）
+11. ✅ 自帶金鑰（BYOK）：用戶在設定頁貼上自己的 Anthropic 金鑰（見下方「自帶金鑰」）
 
 ### 帳號與雲端紀錄（2026-08-03，v0.22.0）
 
@@ -224,7 +225,46 @@ service worker 碰不到。**讀路徑一行都沒動**：查詞、翻譯、開�
 只有 `exportGlossCache` 沒把它寫進檔案 —— 匯出的人以為備份完整了，其實翻譯的錢
 沒被保住。
 
-**還沒做：** BYOK 與開放註冊（Phase 4，屬 major 版號）。刪除紀錄的功能也還沒做。
+**還沒做：** 開放註冊（Phase 4 的另一半）。刪除紀錄的功能也還沒做。BYOK 已完成，
+見下一節。
+
+### 自帶金鑰（BYOK，2026-12-06）
+
+上架之後，打包的 `data/dev-key.json` 等於把開發者的金鑰發給每一個下載的人 ——
+解開安裝檔就拿得到，所有人的查詢都算在同一個帳戶。所以金鑰改成用戶自己的：
+
+- **在設定頁（`options.html`）輸入**。不放在 YouTube 頁面上的面板：那裡跑在
+  youtube.com，打在那裡的東西 YouTube 的腳本讀得到。面板 ⚙ 裡的「金鑰」列只顯示
+  有沒有，按「設定」請 service worker 代開設定頁（content.js 在 MAIN world 開不了）
+- **存在 `chrome.storage.local` 的 `userApiKey`**，只在這台裝置。不用
+  `chrome.storage.sync`（那會上傳到用戶的 Google 帳號），也不進雲端同步佇列。
+  鍵名刻意避開 `anthropicApiKey` —— 那是舊版面板按鈕用的，`background.js` 每次啟動
+  都會清掉它
+- **存之前先打一次 `GET /v1/models` 驗證**。免費，而且 401 / 403 的說法跟真的查詢
+  一樣；不驗就存的話，打錯一個字要等到 YouTube 上第一次查詢失敗才知道
+- **存好就生效，不必重新整理 YouTube 分頁**：`bridge.js` 監聽 `userApiKey` 的變動，
+  只告訴 MAIN world「變了」，content.js 再用 `getKeyState` 問一次「有沒有」
+
+**開發者金鑰仍然優先**（`resolveKey`：`dev-key.json` → `userApiKey`）。反過來排會
+重踩舊坑：存進 storage 的一把錯金鑰永久遮蔽 `.env`，重跑 `sync_key.py` 沒有任何效果。
+有 `dev-key.json` 的只會是開發者的機器；上架版沒有這個檔案，才輪到用戶的金鑰。設定頁
+會明講現在用的是哪一把（指紋只露頭 12 字、尾 4 字），用戶存的那把被開發者金鑰蓋過時
+也會說出來 —— 「我填了金鑰卻沒生效」不會變成猜謎。iOS 本來就是同一個順序
+（bundle > Keychain）。
+
+**誰問得到什麼**：
+
+| 訊息 | 誰能問 | 回什麼 |
+|---|---|---|
+| `getKeyState` | 任何人（含 YouTube 頁面經 bridge） | 只有 `hasKey` 布林 |
+| `keyInfo` | 只有擴充功能自己的頁面（看 `sender.url`） | 來源與指紋 |
+| `openOptions` | 任何人 | 開設定頁；最壞是被濫用來多開一個分頁 |
+
+`node tools/test_byok.js` 守著優先順序、實際送出的 `x-api-key`、`keyInfo` 的把關，
+以及 bridge 的變動通知。
+
+**還沒做**：沒有打包腳本。上架前要有一支產生 zip 的工具，**拒絕**把
+`data/dev-key.json` 包進去 —— 靠「記得先刪掉」是防不住的。
 
 ### 紀錄儀表板（2026-08-03，v0.25.0）
 
@@ -701,6 +741,9 @@ LRU 佇列移除，否則佇列裡會留一個指向空白的名字，白佔 60 
 1. Chrome 打開 `chrome://extensions`，開啟「開發人員模式」
 2. 「載入未封裝項目」→ 選 `echoloop/extension/` 資料夾
 3. 打開任一 YouTube 影片頁，右下角會出現 EchoLoop 面板
+4. 要用詞義查詢、翻譯與 AI 提問：擴充功能的「選項」頁貼上 Anthropic 金鑰（或面板
+   ⚙ → 金鑰 → 設定）。開發者也可以在 `.env` 設 `ANTHROPIC_API_KEY` 再跑
+   `python3 tools/sync_key.py`，那一把優先
 
 改完程式碼按「重新載入」後**不必重新整理 YouTube 分頁**：service worker 會把
 `bridge.js` 重新注入已開的分頁（見下方「詞義查詢的橋接」），詞義與翻譯自己會接回來。
@@ -1432,7 +1475,7 @@ createLlm(send) → { requestGloss, requestTranslate, requestAsk }
 ```
 
 `send(body)` 帶著金鑰把 body POST 出去，回 `{ status, text, retryAfter }`。擴充功能傳的是
-service worker 的 `fetch`（key 讀 `data/dev-key.json`），iOS 傳的是轉給 Swift 的版本
+service worker 的 `fetch`（key 見「自帶金鑰」：`dev-key.json` 優先，其次是設定頁存的），iOS 傳的是轉給 Swift 的版本
 （key 在 Keychain）。**抽出來不是為了漂亮，是別無選擇**：prompt 與 schema 只能有一份，兩邊
 各寫一份的話，改了其中一個而另一個沒改，症狀是「手機上的答案跟電腦不一樣」，而沒有人會想到
 要去比對兩個檔案。`background.js` 用 `importScripts('llm.js')`，userscript 由
@@ -1568,6 +1611,7 @@ content.js 只有一份，內部以 `IS_MOBILE_YT`（`location.hostname === 'm.y
 | `syncQueue` | 還沒送上雲的寫入，上限 2000 筆 | 送出即刪 | — |
 | `lastSyncError` | 最近一次被丟棄的批次，設定頁顯示 | 按「知道了」即刪 | — |
 | `sbSession` | Supabase 的 access / refresh token、email | 登出即刪 | — |
+| `userApiKey` | 用戶自己的 Anthropic 金鑰（BYOK） | 在設定頁按「清除」即刪 | **永不上雲** |
 
 **IndexedDB `echoloop`（store `gloss`）**：舊版詞義快取。有擴充功能時會搬進
 `chrome.storage.local`；只有沒有擴充功能空間的環境（iOS）還在用。
@@ -1578,7 +1622,7 @@ content.js 只有一份，內部以 `IS_MOBILE_YT`（`location.hostname === 'm.y
 |---|---|---|
 | `data/wordlist.json` | 常用字表（唯讀，`build_wordlist.py` 產生） | 可以照樣打包 |
 | `data/supabase.json` | Supabase URL 與 anon key | 可以打包，anon key 本來就是公開的，安全靠 RLS |
-| `data/dev-key.json` | **開發者自己的 Anthropic 金鑰** | **絕對不能打包**：任何人解開安裝檔就拿得到 |
+| `data/dev-key.json` | **開發者自己的 Anthropic 金鑰**（有它就優先於用戶的） | **絕對不能打包**：任何人解開安裝檔就拿得到。拿掉之後改用用戶在設定頁輸入的金鑰 |
 
 ### 本地 —— iOS App
 
@@ -1619,7 +1663,7 @@ content.js 只有一份，內部以 `IS_MOBILE_YT`（`location.hostname === 'm.y
 
 | 對象 | 送什麼 | 什麼時候 |
 |---|---|---|
-| Anthropic API | 詞義：單字＋所在句子（截到 200 字）<br>翻譯：整句字幕<br>提問：影片標題、字幕軌、圈選內容與前後幾行、整串對話 | 每次查詢；金鑰目前是開發者的 |
+| Anthropic API | 詞義：單字＋所在句子（截到 200 字）<br>翻譯：整句字幕<br>提問：影片標題、字幕軌、圈選內容與前後幾行、整串對話 | 每次查詢；用用戶自己的金鑰，從瀏覽器直接送出，不經過我們的伺服器 |
 | Supabase | 上面那張表的全部內容；登入時的 email 與密碼 | 登入、同步 |
 | YouTube | 不額外送東西；字幕是在頁面內用 YouTube 自己的 session 抓的 | — |
 
@@ -1637,8 +1681,8 @@ content.js 只有一份，內部以 `IS_MOBILE_YT`（`location.hostname === 'm.y
 
 ### 上架前的缺口（依嚴重程度排列）
 
-1. **BYOK**：拿掉打包的 `dev-key.json`，改成用戶自己的金鑰（Phase 4，major 版號）。
-   金鑰只存在用戶裝置（`chrome.storage.local` / Keychain），不上雲
+1. ~~**BYOK**~~：已完成（見「自帶金鑰」）。剩下的是**打包腳本**：產生上架用的 zip，
+   並拒絕把 `data/dev-key.json` 包進去
 2. **刪除**：用戶能刪除單筆提問紀錄、整部影片的資料，以及整個帳號（連帶清空雲端
    所有表與本地所有鍵）
 3. **整包匯出**：一個檔涵蓋上面所有表，而不只是詞庫
