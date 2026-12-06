@@ -63,6 +63,7 @@ Chrome MV3 extension，位於 `extension/`，content script 以 MAIN world 注�
 10. ✅ 紀錄儀表板：`python3 tools/dashboard.py`，搜尋歷史與花費明細（見下方「紀錄儀表板」）
 11. ✅ 自帶金鑰（BYOK）：用戶在設定頁貼上自己的 Anthropic 金鑰（見下方「自帶金鑰」）
 12. ✅ 刪除資料：刪單場提問、刪除全部資料、刪除帳號（見下方「刪除資料」）
+13. ✅ 整包匯出：設定頁一個按鈕，雲端九張表加本地儲存存成一個 JSON（見下方「匯出資料」）
 
 ### 帳號與雲端紀錄（2026-08-03，v0.22.0）
 
@@ -311,6 +312,51 @@ service worker 碰不到。**讀路徑一行都沒動**：查詞、翻譯、開�
 `node tools/test_wipe_page.js`（頁面側的清理與清完後不寫）、`python3 tools/test_rls.py`
 （`delete_my_account` 只刪得到自己、cascade 九張表一列不剩、未登入不能呼叫）。
 
+### 匯出資料（2026-12-06）
+
+設定頁 →「匯出資料」→「下載我所有的資料」，存成 `echoloop-export-<日期>.json`：
+
+```
+format / format_version / app_version / exported_at
+account      { id, email, project }              未登入時是 null
+cloud        { tables: {九張表: 每一列}, counts }  未登入時是 null
+local        { "chrome.storage.local": {...} }   拿掉 sbSession 與 userApiKey
+not_included [ 這個檔沒有的東西，寫成文字 ]
+```
+
+放在「刪除資料」的正上方：要刪之前先帶走一份，是最自然的順序。只有擴充功能自己的
+頁面能要（跟刪除一樣看 `sender.url`）—— 檔案裡是整份觀看紀錄與問過的每一個問題。
+
+**最怕的是不完整卻看起來完整。** Supabase 的 PostgREST 有 max-rows（預設 1000），
+`limit=10000` 只會拿到 1000 列而且不報錯。所以 `exportTable`：
+
+- **一律分頁，以主鍵排序。** 排序欄不唯一的話，offset 分頁在同值的列之間會重複或漏列。
+  每張表的主鍵寫在 `EXPORT_ORDER`，測試拿它對 `supabase/schema.sql`
+- **拿到空的一頁才停**，不是「比要求的少」就停。伺服器的 max-rows 比我們要的小時，
+  每一頁都比要求的少，看到短頁就停等於只拿第一頁。代價是每張表多一個請求
+- **offset 依實際收到的列數前進**，不是頁數 × 頁大小 —— 理由同上
+- **任何一張表失敗就整份失敗**，不產生缺表的檔，設定頁講出是哪一張
+- 一張表最多翻 1000 頁，擋「伺服器不理 offset、每頁都回同一批」的無限迴圈
+
+**檔案裡沒有憑證。** `sbSession`（登入 token，拿到的人能以你的身分讀寫雲端）與
+`userApiKey` 都拿掉 —— 匯出檔會被存進下載資料夾、傳給別人、貼到 issue。
+
+**刻意沒做 / 做不到的：**
+
+- **YouTube 分頁 localStorage 裡的設定、選段、今日用量不在本地那一段。** service worker
+  碰不到 youtube.com 的 origin。登入時雲端有一份（`settings` / `loops` / `usage_events`）；
+  沒登入就沒有，設定頁的說明文字會跟著改口。根治是「上架前的缺口」第 4 項
+- **匯出途中別的裝置寫入**，offset 可能位移而重複或漏掉一兩列。要完全一致得用
+  keyset 分頁或伺服器端快照，對「留一份自己的紀錄」來說不值得
+- **沒有「匯入整包」。** 詞庫的匯出／匯入（面板上的「詞庫」）照舊；整包匯出是給人帶走與
+  留存的，不是備份還原的格式
+- **還沒對真的 Supabase 跑過。** 測試用的假 PostgREST 照 order / limit / offset / max-rows
+  的規則回應，但沒有拿真的專案驗過 `order=a,b,c` 這種複合排序
+
+測試：`node tools/test_export.js`（翻頁翻完，包括 max-rows 比頁大小還小、剛好整數倍；
+排序欄對 schema 的主鍵；九張表一張不少；一張失敗就整份失敗；沒有 token 與金鑰；
+YouTube 頁面拿不到）。每一道把關都拿掉過一次，確認測試會紅。
+
 ### 紀錄儀表板（2026-08-03，v0.25.0）
 
 ```sh
@@ -330,7 +376,9 @@ python3 tools/dashboard.py
 「上雲了」跟「看得到上了什麼」是兩件事。前者只是承諾，後者才是證據 ——
 沒有後兩個分頁，使用者只能相信同步有在跑。
 
-匯出 JSON 涵蓋全部八張表。
+「匯出 JSON」**不是完整匯出**：它存的是這一頁載入的資料，每張表受 Supabase 的
+max-rows（預設 1000 列）限制，也沒有 `ask_answers`。要完整的一份，用設定頁的
+「匯出資料」（見該節）。
 
 **本機開，不部署。** 起一個只綁 `127.0.0.1` 的小伺服器，而不是直接點開檔案：
 `file://` 的 origin 是 `null`，打 Supabase 會被 CORS 擋；而且設定得從 `.env`
@@ -1719,11 +1767,11 @@ content.js 只有一份，內部以 `IS_MOBILE_YT`（`location.hostname === 'm.y
 
 | 資料 | 用戶能匯出嗎 | 用戶能刪除嗎 |
 |---|---|---|
-| 詞義、翻譯、提問回答快取 | ✅ 面板「詞庫 匯出」（只限本地，只限擴充功能） | 單片單軌的譯文：「清除譯文」（只清本地）；全部：設定頁「刪除所有資料」 |
-| 設定、選段 | ❌ | 單一選段只刪本地（雲端那份還在，`saveSegLoops` 的註解說明了為什麼不做墓碑）；全部：「刪除所有資料」 |
-| 提問紀錄（`ask_sessions` / `ask_messages`） | ❌（儀表板只能看） | ✅ 儀表板逐場刪；全部：「刪除所有資料」 |
-| 用量紀錄 | ❌ | 全部：「刪除所有資料」 |
-| 帳號本身 | — | ✅ 設定頁「刪除帳號」（`delete_my_account`，cascade 清掉所有表） |
+| 詞義、翻譯、提問回答快取 | ✅ 設定頁「匯出資料」（雲端＋本地）；面板「詞庫 匯出」（只限本地） | 單片單軌的譯文：「清除譯文」（只清本地）；全部：設定頁「刪除所有資料」 |
+| 設定、選段 | ✅ 設定頁「匯出資料」（雲端那份；未登入時只在 YouTube 分頁裡，匯不出） | 單一選段只刪本地（雲端那份還在，`saveSegLoops` 的註解說明了為什麼不做墓碑）；全部：「刪除所有資料」 |
+| 提問紀錄（`ask_sessions` / `ask_messages`） | ✅ 設定頁「匯出資料」 | ✅ 儀表板逐場刪；全部：「刪除所有資料」 |
+| 用量紀錄 | ✅ 設定頁「匯出資料」（`usage_events`；今日累計只在 YouTube 分頁裡） | 全部：「刪除所有資料」 |
+| 帳號本身 | ✅ id 與 email 在匯出檔的 `account` | ✅ 設定頁「刪除帳號」（`delete_my_account`，cascade 清掉所有表） |
 
 細節與做不到的部分見「刪除資料」一節。
 
@@ -1733,7 +1781,8 @@ content.js 只有一份，內部以 `IS_MOBILE_YT`（`location.hostname === 'm.y
    不含 `dev-key.json`。**iOS 那份還沒有對應的把關**：`ios/EchoLoop/dev-key.json`
    存在時會被 xcodegen 收進 app，上架 App Store 前要處理
 2. ~~**刪除**~~：已完成（見「刪除資料」）。沒做的：刪除某部影片、其他裝置的本地快取
-3. **整包匯出**：一個檔涵蓋上面所有表，而不只是詞庫
+3. ~~**整包匯出**~~：已完成（見「匯出資料」）。沒做的：未登入時 YouTube 分頁裡的
+   設定與選段（跟第 4 項一起解決）
 4. **搬離 youtube.com 的 `localStorage`**：YouTube 自己的頁面腳本和它同源，讀得到
    設定、選段與用量；清網站資料也會一起消失。桌面版搬到 `chrome.storage.local`，
    iOS 另外處理

@@ -41,6 +41,7 @@
     const conf = await sb.loadConfig();
     if (!conf) {
       renderDanger(null);
+      renderExport(null);
       show('unconfigured', true);
       show('signin', false);
       show('account', false);
@@ -49,6 +50,7 @@
 
     const state = await sb.authState();
     renderDanger(state);
+    renderExport(state);
     show('unconfigured', false);
     show('signin', !state.signedIn);
     show('account', state.signedIn);
@@ -271,6 +273,67 @@
       say('danger-msg', '刪除帳號失敗：' + ((res && (res.error || res.code)) || '未知原因'), 'err');
     }
     await render();
+  });
+
+  // ---------- 匯出 ----------
+  //
+  // 真正的工作在 background.js 的 exportAll（分頁、排除憑證都在那裡）。這裡只管
+  // 存檔，以及把「檔案裡有什麼、沒有什麼」講清楚 —— 沒登入時雲端那份不在檔案裡，
+  // 不說的話用戶會以為已經備份了全部。
+  const TABLE_NAMES = {
+    ask_sessions: '提問場次', ask_messages: '提問訊息', usage_events: '用量紀錄',
+    gloss_global: '詞義', gloss_video: '單片詞義', translations: '譯文',
+    ask_answers: '提問回答快取', loops: '選段', settings: '設定',
+  };
+
+  function renderExport(state) {
+    const signedIn = Boolean(state && state.signedIn);
+    $('export-scope').textContent = signedIn
+      ? '一個 JSON 檔：雲端上的提問紀錄、詞義、譯文、提問回答、選段、設定、用量紀錄，'
+        + '加上這台裝置的詞庫與譯文快取。不含登入 token 與 API 金鑰。'
+      : '你沒有登入，只會匯出這台裝置的詞庫與譯文快取。提問紀錄、選段、設定與用量'
+        + '在雲端，要一起匯出就先登入。';
+  }
+
+  function saveJson(obj, name) {
+    const blob = new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    return blob.size;
+  }
+
+  $('export-go').addEventListener('click', async () => {
+    const btn = $('export-go');
+    btn.disabled = true;
+    say('export-msg', '整理中…（資料多的話要幾秒）');
+    let res = null;
+    try {
+      res = await chrome.runtime.sendMessage({ type: 'exportAll' });
+    } catch (e) {
+      res = { ok: false, error: String(e && e.message || e) };
+    }
+    btn.disabled = false;
+    if (!res || !res.ok) {
+      say('export-msg', '匯出失敗，沒有產生檔案：' + ((res && (res.error || res.code)) || '未知原因'), 'err');
+      return;
+    }
+    const day = res.data.exported_at.slice(0, 10);
+    const size = saveJson(res.data, `echoloop-export-${day}.json`);
+    const kb = Math.max(1, Math.round(size / 1024));
+    const lines = [`已下載 echoloop-export-${day}.json（${kb} KB）`];
+    if (res.counts) {
+      lines.push('雲端：' + Object.entries(res.counts)
+        .map(([t, n]) => `${TABLE_NAMES[t] || t} ${n}`).join('、'));
+    } else {
+      lines.push('雲端：沒有登入，不在檔案裡');
+    }
+    lines.push(`這台裝置：${res.localKeys} 項`);
+    say('export-msg', lines.join('\n'), 'ok');
   });
 
   $('syncerr-clear').addEventListener('click', async () => {
