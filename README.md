@@ -521,7 +521,8 @@ max-rows（預設 1000 列）限制，也沒有 `ask_answers`。要完整的一�
   的地方（標題列、工具列、膠囊），以及清單已經捲到頂／底時瀏覽器把捲動串給外層。前者由
   `#el-sidebar` 的 `wheel`（非 passive，`onSidebarWheel`）往上找能捲的祖先，找不到就轉給清單；
   後者靠清單的 `overscroll-behavior: contain`。v0.61.6 只在膠囊上攔，點完膠囊、清單停在頂／底
-  再滾就漏了
+  再滾就漏了。v0.61.8 起 AI 提問那半（`#el-ask`，含分離後的浮動視窗）用同一支 `onPanelWheel`，
+  主清單是 `#el-ask-list`（回答與歷史都畫在這裡）
 
 ### AI 提問（2026-08-03）
 

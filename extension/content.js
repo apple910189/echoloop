@@ -3870,7 +3870,7 @@
     // 游標在字幕面板裡，滾輪就只捲面板。少了這道，兩種情況會捲到 YouTube 頁面：
     // 游標在標題列、工具列、膠囊這些捲不動的地方；或清單已經捲到頂／底（瀏覽器會把
     // 捲動串給外層）。後者交給 CSS 的 overscroll-behavior: contain，這裡處理前者
-    sidebar.addEventListener('wheel', (e) => onSidebarWheel(e, sidebar, list), { passive: false });
+    sidebar.addEventListener('wheel', (e) => onPanelWheel(e, sidebar, list, pauseFollow), { passive: false });
     const host = workHost();
     host.appendChild(sidebar);
     if (!IS_MOBILE_YT) {
@@ -4174,13 +4174,14 @@
     followAnim = requestAnimationFrame(step);
   }
 
-  // 從游標底下往上找，路上有東西還能往這個方向捲就交給瀏覽器（清單本身、展開的
-  // 選段清單）；都捲不動就攔下來轉給字幕清單。轉過去也算「使用者自己捲」，暫停跟隨
-  function onSidebarWheel(e, sidebar, list) {
+  // 字幕那半與 AI 提問那半共用（v0.61.8 起提問也接管）。從游標底下往上找，路上有
+  // 東西還能往這個方向捲就交給瀏覽器（清單本身、展開的選段清單、提問輸入框）；都捲
+  // 不動就攔下來轉給這半的主清單。onForward：轉過去之後要做的事（字幕是暫停跟隨）
+  function onPanelWheel(e, root, list, onForward) {
     if (e.ctrlKey || !e.deltaY) return;            // ctrl+滾輪是縮放；橫向的不管
-    for (let n = e.target; n && n !== sidebar; n = n.parentElement) {
+    for (let n = e.target; n && n !== root; n = n.parentElement) {
       if (n === list) {
-        // 清單自己捲，撞到邊由 CSS 擋住串接。但字幕少到不滿一頁時清單根本捲不動，
+        // 清單自己捲，撞到邊由 CSS 擋住串接。但內容少到不滿一頁時清單根本捲不動，
         // overscroll-behavior 不作用，捲動照樣串給頁面 —— 那種情況往下攔掉
         if (list.scrollHeight > list.clientHeight) return;
         break;
@@ -4193,9 +4194,8 @@
     e.preventDefault();
     const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? list.clientHeight : 1;
     const before = list.scrollTop;
-    stopFollowAnim();
     list.scrollTop += e.deltaY * unit;
-    if (list.scrollTop !== before) pauseFollow();
+    if (onForward && list.scrollTop !== before) onForward();
   }
 
   // 膠囊上的箭頭指向目前播放那句在哪個方向；那句就在畫面上時不畫箭頭
@@ -4894,6 +4894,9 @@
     form.append(input, sendBtn);
 
     box.append(header, ctxBar, list, chips, form);
+    // 游標在提問那半，滾輪就只捲提問：同字幕那半（見 onPanelWheel）。分離成浮動視窗時
+    // 也是同一個節點，一起適用
+    box.addEventListener('wheel', (e) => onPanelWheel(e, box, list), { passive: false });
     workHost().appendChild(box);
     if (!IS_MOBILE_YT) {
       // 黏在字幕旁邊時這一列不是把手（理由見上），分離之後它才是

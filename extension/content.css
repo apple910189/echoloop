@@ -1426,6 +1426,8 @@
 .el-ask-list {
   flex: 1;
   overflow-y: auto;
+  /* 捲到頂／底時不要串給 YouTube 頁面（同 .el-cue-list） */
+  overscroll-behavior: contain;
   padding: 8px 10px;
   display: flex;
   flex-direction: column;
