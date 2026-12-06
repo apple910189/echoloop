@@ -904,8 +904,6 @@
     }
     state.pick = { mode, from: null };
     if (!state.workOpen) toggleWorkspace(true);
-    cancelHover();
-    hideGloss();
     updatePickUI();
     const what = mode === 'ask' ? '選取' : '選段';
     toast(state.cues.length ? `${what}：點起點的單字` : `${what}：字幕載入後點起點的單字`);
@@ -937,8 +935,6 @@
       if (!state.askOpen) setAskOpen(true);
       if (!state.workOpen) toggleWorkspace(true);
       if (state.pick && state.pick.mode !== 'ask') state.pick = null;
-      cancelHover();
-      hideGloss();
       rearmAiPick();
       toast('AI 互動模式：在字幕上點起點和終點兩個字，圈完就直接問（Esc 離開）');
     } else {
@@ -3581,8 +3577,9 @@
   }
 
   function armHover(span) {
-    // 選段時詞義視窗會壓在字幕上，蓋住下一個要點的字
-    if (state.pick) return;
+    // v0.63 前選段／AI 互動模式下不出詞義（怕蓋住下一個要點的字）。但圈字的當下正是
+    // 最想知道某個字意思的時候；方塊本身 pointer-events: none，點擊會穿過去，
+    // 遮字的問題交給「上方／左側」的位置設定。
     if (span === hoverSpan) return;
     cancelHover();
     hoverSpan = span;
