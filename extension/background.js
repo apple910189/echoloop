@@ -78,34 +78,83 @@ try {
   console.error('[EchoLoop] 載入 llm.js 失敗，詞義／翻譯／提問全部停用：', e.message);
 }
 
-// 金鑰只有一個來源：data/dev-key.json，由 tools/sync_key.py 從 .env 產生。
-// .env 是唯一真相（CLAUDE.md 的規範），該檔案已列入 .gitignore。
+// ---------- 金鑰：開發者金鑰優先，其次是用戶自己的（BYOK） ----------
 //
-// 先前還會先讀 chrome.storage.local（面板按鈕存的），那是個陷阱：一旦存過
-// 一把錯的金鑰，它就永久遮蔽 .env，重跑 sync_key.py 也沒有任何效果。
-// 面板按鈕已移除，這條路徑也一併拿掉。
-async function getKey() {
+// 兩個來源，依序：
+//   1. data/dev-key.json —— tools/sync_key.py 從 .env 產生，只存在開發者的機器上
+//      （gitignore）。上架的安裝檔裡**不能有這個檔案**，否則任何人解開都拿得到。
+//   2. chrome.storage.local 的 userApiKey —— 用戶在設定頁（options.html）貼上的。
+//      只存在這台裝置，不上雲、不進同步佇列；YouTube 頁面只能經由 getKeyState
+//      知道「有沒有」，拿不到金鑰本身。
+//
+// **為什麼開發者金鑰優先。** 以前面板上有一顆存金鑰的按鈕，存進 storage 的那把
+// 會永久遮蔽 .env —— 存錯一次，重跑 sync_key.py 也沒有任何效果，而且看不出來。
+// 反過來排就沒有這個陷阱：有 dev-key.json 的只會是開發者自己的機器，.env 照舊是
+// 唯一真相；沒有它的（上架版）才輪到用戶的金鑰。設定頁會明講現在用的是哪一把，
+// 所以「我填了金鑰卻沒生效」不會變成猜謎。
+//
+// 名字刻意不用 anthropicApiKey：那是舊版面板按鈕用的鍵，檔案開頭每次啟動都會清掉它。
+const USER_KEY = 'userApiKey';
+
+async function readDevKey() {
   try {
     const res = await fetch(chrome.runtime.getURL('data/dev-key.json'));
-    if (!res.ok) {
-      console.warn('[EchoLoop] 讀不到 data/dev-key.json（HTTP ' + res.status +
-                   '）。請執行： python3 tools/sync_key.py');
-      return null;
-    }
+    if (!res.ok) return null;   // 上架版本來就沒有這個檔案，不是錯誤
     const key = (await res.json())?.key;
-    if (!key || !key.trim()) {
-      console.warn('[EchoLoop] dev-key.json 裡沒有金鑰。');
-      return null;
-    }
-    const k = key.trim();
-    // 印出指紋（不印完整金鑰），讓你能確認正在用的到底是哪一把
-    console.info(`[EchoLoop] 使用 .env 金鑰：長度 ${k.length}，` +
-                 `開頭 ${k.slice(0, 12)}…，結尾 …${k.slice(-4)}`);
-    return k;
+    return (typeof key === 'string' && key.trim()) ? key.trim() : null;
   } catch (e) {
-    console.warn('[EchoLoop] 讀取 dev-key.json 失敗：', e.message);
     return null;
   }
+}
+
+async function readUserKey() {
+  try {
+    const got = await chrome.storage.local.get(USER_KEY);
+    const key = got[USER_KEY];
+    return (typeof key === 'string' && key.trim()) ? key.trim() : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+// 指紋：開頭 12 字（sk-ant-api03 這段是固定前綴，看得出是哪一類金鑰）加結尾 4 字。
+// 足夠分辨是哪一把，又還原不回金鑰。
+function keyFingerprint(k) {
+  return k ? `${k.slice(0, 12)}…${k.slice(-4)}` : '';
+}
+
+// 回傳 { key, source }，source 是 'dev' | 'user' | null。
+async function resolveKey() {
+  const dev = await readDevKey();
+  if (dev) return { key: dev, source: 'dev' };
+  const user = await readUserKey();
+  if (user) return { key: user, source: 'user' };
+  return { key: null, source: null };
+}
+
+let lastLoggedKey = '';
+async function getKey() {
+  const { key, source } = await resolveKey();
+  if (!key) {
+    console.warn('[EchoLoop] 沒有 API 金鑰。到 EchoLoop 設定頁輸入你的 Anthropic 金鑰'
+      + '（開發者也可以在 .env 設 ANTHROPIC_API_KEY 再跑 tools/sync_key.py）');
+    return null;
+  }
+  // 印出指紋（不印完整金鑰），讓你能確認正在用的到底是哪一把。換了才印，
+  // 否則每個請求都印一行，console 會被洗掉
+  if (key !== lastLoggedKey) {
+    lastLoggedKey = key;
+    console.info(`[EchoLoop] 使用${source === 'dev' ? '開發者金鑰（dev-key.json）' : '你在設定頁輸入的金鑰'}：`
+      + keyFingerprint(key));
+  }
+  return key;
+}
+
+// 只有擴充功能自己的頁面（設定頁）能問金鑰的細節。YouTube 頁面經由 bridge 送來的
+// 訊息，sender.url 是 youtube.com —— 那一側只該知道 getKeyState 的「有沒有」。
+function fromExtensionPage(sender) {
+  const base = chrome.runtime.getURL('');
+  return Boolean(sender && typeof sender.url === 'string' && base && sender.url.startsWith(base));
 }
 
 // 打包進擴充功能的本地常用字詞義表。SW 讀自己的封裝檔不需要
@@ -1162,6 +1211,34 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     // chrome.storage 與雲端同步，iOS 的原生橋只做 LLM 請求，那邊會回 false，
     // content.js 就把快取留在 IndexedDB、不去呼叫根本沒人接的儲存訊息。
     getKey().then(k => sendResponse({ ok: true, hasKey: Boolean(k), store: true }));
+    return true;
+  }
+
+  if (msg.type === 'keyInfo') {
+    // 設定頁用：現在用的是哪一把、指紋，以及用戶自己存的那把（開發者金鑰優先時，
+    // 用戶的那把存在但沒被用 —— 設定頁要能把這件事講出來）
+    if (!fromExtensionPage(_sender)) {
+      sendResponse({ ok: false, code: 'forbidden' });
+      return false;
+    }
+    Promise.all([resolveKey(), readUserKey()]).then(([active, user]) => sendResponse({
+      ok: true,
+      source: active.source,
+      fingerprint: keyFingerprint(active.key),
+      userFingerprint: keyFingerprint(user),
+    }));
+    return true;
+  }
+
+  if (msg.type === 'openOptions') {
+    // 面板上的「金鑰 設定」鈕。content.js 在 MAIN world 開不了擴充功能的頁面，
+    // 只能請 service worker 代開。最壞的情況是被 YouTube 頁面濫用來多開一個分頁。
+    try {
+      chrome.runtime.openOptionsPage(() => sendResponse({ ok: true }));
+    } catch (e) {
+      sendResponse({ ok: false, error: String(e && e.message || e) });
+      return false;
+    }
     return true;
   }
 

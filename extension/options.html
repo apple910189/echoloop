@@ -39,6 +39,7 @@
     }
     h2 { font-size: 14px; margin: 0 0 14px; }
     label { display: block; font-size: 13px; margin-bottom: 4px; color: var(--muted); }
+    a { color: inherit; }
     input[type=email], input[type=password] {
       width: 100%; padding: 8px 10px; margin-bottom: 12px;
       border: 1px solid var(--line); border-radius: 6px;
@@ -58,6 +59,7 @@
     dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; margin: 0; }
     dt { color: var(--muted); }
     dd { margin: 0; word-break: break-all; }
+    dd code { white-space: nowrap; }   /* 金鑰指紋整段換到下一行，不要從中間切開 */
     code {
       font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
       background: var(--field); border: 1px solid var(--line);
@@ -75,7 +77,34 @@
 <body>
 <main>
   <h1>EchoLoop<span class="ver" id="version"></span></h1>
-  <p class="sub">雲端紀錄：提問歷史、詞義與翻譯的備份、跨裝置同步。</p>
+  <p class="sub">API 金鑰與雲端紀錄（提問歷史、詞義與翻譯的備份、跨裝置同步）。</p>
+
+  <!-- BYOK：詞義、翻譯、提問都用這把金鑰直接打 Anthropic，費用算在用戶自己的帳戶。
+       金鑰只能在這一頁輸入：YouTube 頁面上的面板跑在 youtube.com，打在那裡的
+       東西 YouTube 的腳本讀得到。 -->
+  <section id="apikey">
+    <h2>Anthropic API 金鑰</h2>
+    <dl>
+      <dt>目前使用</dt><dd id="key-active">讀取中…</dd>
+    </dl>
+    <form id="key-form" style="margin-top:14px">
+      <label for="key-input">貼上你的金鑰（<code>sk-ant-</code> 開頭）</label>
+      <input type="password" id="key-input" autocomplete="off" spellcheck="false"
+             placeholder="sk-ant-api03-…">
+      <div class="row">
+        <button type="submit" class="primary" id="key-save">驗證並儲存</button>
+        <button type="button" id="key-clear">清除</button>
+      </div>
+    </form>
+    <div class="msg" id="key-msg"></div>
+    <p class="note">
+      詞義、翻譯與 AI 提問都用這把金鑰，從你的瀏覽器<b>直接</b>送到 Anthropic，
+      費用記在你自己的 Anthropic 帳戶。金鑰只存在這台裝置，不會上傳到雲端紀錄，
+      YouTube 頁面也讀不到它。金鑰在
+      <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">Anthropic Console</a>
+      建立。
+    </p>
+  </section>
 
   <!-- 還沒跑 tools/sync_supabase.py -->
   <section id="unconfigured" class="hidden">

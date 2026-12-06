@@ -1,4 +1,4 @@
-// EchoLoop 設定頁 —— 登入與同步狀態。
+// EchoLoop 設定頁 —— API 金鑰、登入與同步狀態。
 //
 // 登入為什麼放在這裡而不是 YouTube 頁面上的面板：content.js 跑在 MAIN world，
 // YouTube 上任何頁面腳本都讀得到它碰過的東西。這一頁跑在 extension 自己的
@@ -76,6 +76,119 @@
       + `狀態　　HTTP ${err.status}\n`
       + `訊息　　${err.error || '（沒有內容）'}`;
   }
+
+  // ---------- API 金鑰（BYOK） ----------
+  //
+  // 哪一把生效由 background.js 的 resolveKey 決定（開發者金鑰優先），這裡只問結果，
+  // 不自己再判斷一次 —— 兩份判斷遲早會分岔，而分岔的症狀是「設定頁說用你的、實際
+  // 用的是另一把」。
+  const USER_KEY = 'userApiKey';
+
+  async function renderKey() {
+    let info = null;
+    try {
+      info = await chrome.runtime.sendMessage({ type: 'keyInfo' });
+    } catch (e) { /* service worker 沒醒，下面當成讀不到 */ }
+    const node = $('key-active');
+    if (!info || !info.ok) {
+      node.textContent = '讀不到（重新整理這一頁再試）';
+      return;
+    }
+    $('key-clear').disabled = !info.userFingerprint;
+    // 用 DOM 組而不是拼字串：指紋放進 <code> 才不會在行尾被切成兩半
+    const line = (text, fp) => {
+      const div = document.createElement('div');
+      div.append(text);
+      if (fp) {
+        const c = document.createElement('code');
+        c.textContent = fp;
+        div.append(' ', c);
+      }
+      return div;
+    };
+    node.replaceChildren();
+    if (info.source === 'dev') {
+      node.append(line('開發者金鑰（data/dev-key.json）', info.fingerprint));
+      if (info.userFingerprint) {
+        const note = line('你存的金鑰', info.userFingerprint);
+        note.append('目前沒有被使用：開發者金鑰優先');
+        note.className = 'note';
+        note.style.margin = '4px 0 0';
+        node.append(note);
+      }
+    } else if (info.source === 'user') {
+      node.append(line('你的金鑰', info.fingerprint));
+    } else {
+      node.append(line('尚未設定。詞義只會用內建的常用字表，翻譯與 AI 提問無法使用。'));
+    }
+  }
+
+  // 存之前先打一次 /v1/models：免費，而且 401 / 403 的說法跟真的查詢一模一樣。
+  // 不驗就存的話，打錯一個字要等到 YouTube 上第一次查詢失敗才知道 —— 那時錯誤
+  // 訊息在別的分頁、而且看起來像是 EchoLoop 壞了。
+  async function validateKey(key) {
+    let res;
+    try {
+      res = await fetch('https://api.anthropic.com/v1/models?limit=1', {
+        headers: {
+          'x-api-key': key,
+          'anthropic-version': '2023-06-01',
+          // 與 background.js 同理：帶瀏覽器 Origin 的請求要明確 opt-in，否則一律 401
+          'anthropic-dangerous-direct-browser-access': 'true',
+        },
+      });
+    } catch (e) {
+      return { ok: false, error: '連不上 Anthropic，檢查網路後再試一次。' };
+    }
+    if (res.ok) return { ok: true };
+    let why = '';
+    try { why = (await res.json())?.error?.message || ''; } catch (e) { /* 沒有 JSON 就算了 */ }
+    const hint = {
+      401: '金鑰無效：可能複製不完整，或已在 Console 被撤銷。',
+      403: '這把金鑰沒有權限呼叫 API。',
+      429: '這把金鑰目前被限速。稍後再試一次。',
+    }[res.status] || 'Anthropic 暫時無法驗證，稍後再試一次。';
+    return { ok: false, error: `${hint}（HTTP ${res.status}${why ? '：' + why : ''}）` };
+  }
+
+  $('key-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const key = $('key-input').value.trim();
+    if (!key) return;
+    if (!key.startsWith('sk-ant-')) {
+      say('key-msg', 'Anthropic 的金鑰是 sk-ant- 開頭。確認一下貼上的是不是這一把。', 'err');
+      return;
+    }
+    $('key-save').disabled = true;
+    say('key-msg', '驗證中…');
+    const v = await validateKey(key);
+    $('key-save').disabled = false;
+    if (!v.ok) {
+      say('key-msg', v.error, 'err');
+      return;
+    }
+    try {
+      await chrome.storage.local.set({ [USER_KEY]: key });
+    } catch (err) {
+      say('key-msg', '儲存失敗：' + String(err && err.message || err), 'err');
+      return;
+    }
+    // 存好就清掉輸入框：留著一個看不見內容的欄位，只會讓人不確定存進去的是哪一把
+    $('key-input').value = '';
+    say('key-msg', '已儲存。已開著的 YouTube 分頁不必重新整理。', 'ok');
+    await renderKey();
+  });
+
+  $('key-clear').addEventListener('click', async () => {
+    try {
+      await chrome.storage.local.remove(USER_KEY);
+    } catch (err) {
+      say('key-msg', '清除失敗：' + String(err && err.message || err), 'err');
+      return;
+    }
+    say('key-msg', '已從這台裝置清除。', 'ok');
+    await renderKey();
+  });
 
   $('syncerr-clear').addEventListener('click', async () => {
     try { await chrome.storage.local.remove('lastSyncError'); } catch (e) { /* ignore */ }
@@ -215,11 +328,15 @@
   // storage 改變時更新待同步數字 —— 面板那邊查一次詞就會多幾筆，
   // 開著這一頁的時候看得到它動比較安心
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== 'local' || !changes.syncQueue) return;
+    if (area !== 'local') return;
+    // 另一個設定頁分頁存了金鑰，這一頁也要跟著變
+    if (changes[USER_KEY]) renderKey();
+    if (!changes.syncQueue) return;
     const q = changes.syncQueue.newValue;
     const el = $('queue');
     if (el) el.textContent = describeQueue(Array.isArray(q) ? q.length : 0);
   });
 
+  renderKey();
   render();
 })();

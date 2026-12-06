@@ -53,6 +53,18 @@
     }
   });
 
+  // 用戶在設定頁存了或清掉金鑰 → 通知 MAIN world 重新問一次 getKeyState。
+  // 只送「變了」這件事，不帶任何內容：金鑰本身不能進 MAIN world，連「有沒有」
+  // 也該由 service worker 回答（開發者金鑰優先，光看這一個鍵判斷不出來）。
+  // 少了這一則，用戶在設定頁貼完金鑰回到 YouTube，得重新整理分頁才會生效。
+  try {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (stale()) return;
+      if (area !== 'local' || !changes.userApiKey) return;
+      window.postMessage({ type: 'echoloop-key-changed' }, window.location.origin);
+    });
+  } catch (e) { /* 沒有 storage 權限就只是要重新整理分頁才生效 */ }
+
   // 讓 MAIN world 知道橋接就緒 —— content.js 收到會把「探測不到 bridge」的結論
   // 作廢並重新探測。重載擴充功能後不必重新整理分頁，靠的就是這一則廣播。
   // userscript（iOS）沒有這支，那邊 LLM 查詢維持關閉、只用本地詞表。
