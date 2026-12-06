@@ -1871,9 +1871,9 @@ postMessage 的頻道名稱，不是儲存。
 5. **隱私政策與 Chrome Web Store 資料揭露**：草稿完成（`docs/privacy-policy.md`、
    `docs/chrome-web-store.md`，2026-12-06）。還沒定的：開發者名稱與聯絡 email、
    Supabase 區域、年齡門檻、政策網址、英文版、上架時開不開放註冊 —— 清單在
-   `chrome-web-store.md` 最後一節。寫的過程中發現、還沒改的：
-   - `activeTab` 用不到（`host_permissions` 已經涵蓋 YouTube），多要的權限是常見退件理由
-   - `https://*.supabase.co/*` 太寬，應收窄成實際專案的網址
+   `chrome-web-store.md` 最後一節。寫的過程中發現的：
+   - ~~`activeTab` 用不到~~：v0.59.1 拿掉（`host_permissions` 已經涵蓋 YouTube）
+   - ~~`https://*.supabase.co/*` 太寬~~：`pack_extension.py` 打包時換成實際專案的網址
    - 舊版 IndexedDB 詞義快取搬進擴充功能後沒有刪，會留在 youtube.com 的 origin 直到
      「刪除所有資料」或清網站資料（政策照實寫了）
 6. **iOS 要不要上雲**：不上雲的話，iOS 用戶的資料只存在那支手機上，要在政策裡講明
@@ -1931,6 +1931,13 @@ Chrome Web Store 收的是 zip，而 `extension/` 底下就躺著 `data/dev-key.
 | `supabase.json` 是 service_role / secret key | 那把繞過所有 RLS，跟 `sync_supabase.py` 共用 `check_key` |
 | 沒有 `supabase.json` 又沒給 `--no-cloud` | 上架版沒有雲端是個決定，不是意外 |
 | manifest、`importScripts`、設定頁 `<script>` 引用的檔案不在包裡 | 少一個檔案是某個功能靜靜失效，審核不會幫你抓 |
+| `supabase.json` 的網址不是 https | 收窄權限要用它組出 host pattern |
+| 包裡 manifest 的 Supabase 權限不是**恰好**那一個專案 | 見下 |
+
+**包裡的 manifest 跟 repo 的差一處。** repo 寫 `https://*.supabase.co/*`，開發時換專案只要重跑
+`sync_supabase.py`；打包時換成 `supabase.json` 那個專案的網址（`--no-cloud` 時整條拿掉）。
+萬用字元等於要求存取「所有 Supabase 專案」，審核會問，用戶也看不出外掛連到哪裡。複檢看的是
+「含 supabase 字樣的每一條」，手動在 manifest 多加一個專案也擋得住。
 
 zip 寫完會**重新打開再檢查一次**，檢查的是真的要交出去的檔案。三道防線彼此獨立：
 排除清單、金鑰掃描、寫完後複檢 —— `test_pack.py` 驗過拿掉任何一道，另外兩道仍擋得住。

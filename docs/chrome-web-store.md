@@ -20,7 +20,8 @@
 
 ## 2. Permission justification（權限理由）
 
-manifest 現在要求的權限，每一項一段：
+上架用的 zip（`pack_extension.py` 產生）要求的權限，每一項一段。注意 zip 裡的
+manifest 跟 repo 裡的差一處：Supabase 那條是實際專案的網址，不是萬用字元。
 
 **storage**
 > Stores the user's settings, saved loops, usage counters, cached glosses and
@@ -32,13 +33,9 @@ manifest 現在要求的權限，每一項一段：
 > icon is clicked, and re-attaching the extension's messaging script to already-open
 > YouTube tabs after the extension is updated or reloaded, so users don't have to refresh.
 
-**activeTab**
-> Lets the toolbar icon act on the current YouTube tab.
-
-⚠️ **建議上架前拿掉 `activeTab`**：`host_permissions` 已經有 `*://www.youtube.com/*`，
-點工具列圖示時對 YouTube 分頁 `executeScript` 靠的是那一條；`background.js` 也只對網址含
-`youtube.com` 的分頁動作。多要一個用不到的權限，是審核常見的退件理由。拿掉後要實際點
-一次工具列圖示確認面板照樣開關（這台機器上沒驗過，所以這裡沒有直接改）。
+（v0.59.1 拿掉了 `activeTab`：`host_permissions` 已經涵蓋 YouTube，點工具列圖示時的
+`executeScript` 與讀 `tab.url` 靠的都是那一條；`background.js` 本來就只對網址含
+`youtube.com` 的分頁動作。多要用不到的權限是審核常見的退件理由。）
 
 **Host permission: `*://www.youtube.com/*`**
 > The extension's features run on YouTube watch pages: it reads the video's caption
@@ -49,15 +46,14 @@ manifest 現在要求的權限，每一項一段：
 > go directly from the browser to Anthropic using an API key the user enters in the
 > options page; they never pass through our servers.
 
-**Host permission: `https://*.supabase.co/*`**
+**Host permission: `https://<專案代號>.supabase.co/*`**
 > Optional account and cloud backup. When the user signs in, their learning history
 > (settings, saved loops, glosses, translations, AI conversations, usage records) is
 > synced to our Supabase database so it can be restored on another device.
 
-⚠️ **建議收窄成單一專案的網址**（`https://<專案代號>.supabase.co/*`）。萬用字元等於
-要求存取「所有 Supabase 上的專案」，審核會問。專案網址在 `data/supabase.json`，可以讓
-`pack_extension.py` 打包時把 manifest 這一條換成實際網址，並在 `verify()` 裡檢查兩者
-一致。
+repo 的 manifest 寫的是 `https://*.supabase.co/*`（開發時換專案不必改 manifest），
+`pack_extension.py` 打包時換成 `data/supabase.json` 那個專案的網址，寫完 zip 再複檢一次：
+包裡含 supabase 字樣的權限必須**恰好**是那一條。`--no-cloud` 時整條拿掉，這一段也不用填。
 
 ## 3. Remote code（遠端程式碼）
 
@@ -123,9 +119,7 @@ EchoLoop 有兩個去處：Anthropic（每次查詢，不論登入與否）與�
 4. **政策放在哪個網址**：第 6 節
 5. **生效日期**：上架那天
 6. **英文版政策**：商店與審核是英文；目前只有中文版。要上架到台灣以外的地區就需要
-7. **拿掉 `activeTab`**、**收窄 Supabase 網址**：第 2 節的兩個建議，都是程式碼改動，
-   要另外驗證
-8. **開放註冊**：政策寫「登入之後」，但目前帳號只能由開發者在 Supabase 後台建立
+7. **開放註冊**：政策寫「登入之後」，但目前帳號只能由開發者在 Supabase 後台建立
    （雲端化 Phase 4 還沒做）。上架時若還沒開放註冊，商店說明要講清楚帳號怎麼來，
    或乾脆先不打包 `supabase.json`（`pack_extension.py --no-cloud`），政策第 4 節整節
    改成「目前不提供」
