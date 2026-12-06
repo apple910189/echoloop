@@ -799,15 +799,25 @@
 }
 
 /* 選段模式：這時候每一個字都是可點的目標，停用詞也不例外 —— 想圈的片段
-   常常正好從 the / of 開始。整欄改成十字游標，讓「現在是在挑字」看得出來。 */
+   常常正好從 the / of 開始。整欄換成自訂游標，讓「現在是在挑字」看得出來。
+   v0.61.2 以前是 crosshair：十字是「瞄準一個點」，這裡做的是圈一段文字，
+   所以改成主色（藍）的 I 字游標、白色描邊（深淺底都看得到）。熱點在 I 的中心，
+   跟系統的文字游標同一個位置。SVG 載不到時退回系統的 text 游標。
+   AI 互動模式另一套：紫色 I 字加一顆 ✦，跟整個工作區的紫色一致。 */
 .el-sidebar.el-picking .el-cue {
-  cursor: crosshair;
+  cursor: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24'><g fill='none' stroke-linecap='round'><path d='M5 4h6M8 4v16M5 20h6' stroke='white' stroke-width='4'/><path d='M5 4h6M8 4v16M5 20h6' stroke='%233ea6ff' stroke-width='2'/></g></svg>") 8 12, text;
+}
+
+#el-sidebar.el-ai-mode.el-picking .el-cue,
+#el-sidebar.el-ai-mode.el-picking .el-w,
+#el-sidebar.el-ai-mode.el-picking .el-w-skip {
+  cursor: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24'><g fill='none' stroke-linecap='round'><path d='M5 4h6M8 4v16M5 20h6' stroke='white' stroke-width='4'/><path d='M5 4h6M8 4v16M5 20h6' stroke='%23a78bfa' stroke-width='2'/><path d='M18 2l1.3 3.7L23 7l-3.7 1.3L18 12l-1.3-3.7L13 7l3.7-1.3z' fill='%23c4b5fd' stroke='white' stroke-width='1' stroke-linejoin='round'/></g></svg>") 8 12, text;
 }
 
 .el-sidebar.el-picking .el-w,
 .el-sidebar.el-picking .el-w-skip {
   border-bottom: 1px dotted rgba(62, 166, 255, 0.45);
-  cursor: crosshair;
+  cursor: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24'><g fill='none' stroke-linecap='round'><path d='M5 4h6M8 4v16M5 20h6' stroke='white' stroke-width='4'/><path d='M5 4h6M8 4v16M5 20h6' stroke='%233ea6ff' stroke-width='2'/></g></svg>") 8 12, text;
 }
 
 .el-sidebar.el-picking .el-w:hover,
@@ -1818,7 +1828,7 @@
   pointer-events: none;
   background: linear-gradient(90deg, #8b5cf6, #d946ef, #38bdf8, #8b5cf6);
   background-size: 300% 100%;
-  animation: el-ai-flow 3s linear infinite;
+  animation: el-ai-flow 6s linear infinite;
 }
 
 @keyframes el-ai-glow {
