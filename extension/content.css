@@ -673,7 +673,9 @@
    貼在字幕那半的底部置中，不佔版面。配色跟卡拉 OK 當下那個字（.el-w-now）同一組：
    它指向的就是「正在念的那裡」。不加 backdrop-filter：v0.61.0 加了模糊底再疊 0.62
    的深色，看起來是一塊實心，底下的字幕完全透不出來。
-   藏起來時不能吃點擊：它壓在字幕最後一兩行上面 */
+   永遠 pointer-events: none（v0.61.9）：滾輪要落在底下的清單，否則觸控板手勢會從膠囊
+   串到 YouTube 頁面。點擊與 hover 由清單依座標判斷（content.js 的 pillHit），
+   hover 樣式是 .el-follow-hover，不是 :hover */
 .el-follow-pill {
   position: absolute;
   left: 50%;
@@ -698,10 +700,16 @@
 .el-follow-pill.el-follow-show {
   opacity: 1;
   transform: translate(-50%, 0) scale(1);
-  pointer-events: auto;
 }
 
-.el-follow-pill:hover {
+/* 游標在膠囊範圍內：清單整片換手指游標（膠囊自己不吃滑鼠，cursor 設在它身上沒用）。
+   !important 是要壓過挑字模式的自訂游標 */
+.el-cue-list.el-over-pill,
+.el-cue-list.el-over-pill * {
+  cursor: pointer !important;
+}
+
+.el-follow-pill.el-follow-hover {
   background: rgba(62, 166, 255, 0.62);
 }
 

@@ -3849,6 +3849,13 @@
     list.addEventListener('mouseover', onCueListMouseOver);
     list.addEventListener('mouseout', onCueListMouseOut);
     list.addEventListener('mouseleave', () => { cancelHover(); hideGloss(); });
+    // 膠囊不吃滑鼠（pointer-events: none，見 content.css），點它要從清單這裡用座標判斷。
+    // 要排在 onCueListClickCapture 前面：同一個元素上的 capture 依註冊順序跑，點在膠囊上
+    // 時要先攔下來，不能讓挑字、跳播、複製也跟著動
+    list.addEventListener('pointerdown', onPillPointerDown, true);
+    list.addEventListener('click', onPillClick, true);
+    list.addEventListener('pointermove', onPillHover);
+    list.addEventListener('pointerleave', () => setPillHover(false));
     list.addEventListener('click', onCueListClickCapture, true);
     // 使用者自己捲字幕＝想看別的地方，暫停跟隨（見 pauseFollow）。只聽「人」才會
     // 發出的事件：scroll 事件分不出是人捲的還是 scrollIntoView 捲的
@@ -3864,6 +3871,7 @@
     followPill.id = 'el-follow-pill';
     followPill.type = 'button';
     followPill.title = '回到目前播放的字幕並繼續跟隨';
+    // 滑鼠點不到它（pointer-events: none），這條只剩鍵盤：Tab 到它按 Enter／空白
     followPill.addEventListener('click', resumeFollow);
 
     sidebar.append(compactGrip, header, tools, segList, list, followPill);
@@ -4196,6 +4204,50 @@
     const before = list.scrollTop;
     list.scrollTop += e.deltaY * unit;
     if (onForward && list.scrollTop !== before) onForward();
+  }
+
+  // ---------- 膠囊的點擊與 hover（從清單用座標判斷） ----------
+  //
+  // v0.61.6–0.61.8 膠囊是一顆普通按鈕，滾輪落在它上面時要靠 JS 攔下來轉給清單。
+  // 實際用觸控板／Magic Mouse 時還是會捲到 YouTube 頁面：點完膠囊後游標落在清單上，
+  // 一捲就暫停跟隨、膠囊立刻在游標底下冒出來，同一個手勢後面的事件（含慣性）落到
+  // 膠囊上。膠囊不在清單裡，瀏覽器把捲動交給頁面，而手勢中途的事件不一定還能
+  // preventDefault。用滑鼠滾輪一格一格送的測試重現不出來。
+  //
+  // 所以膠囊乾脆不參與命中判定：滾輪永遠落在底下的清單，由清單原生捲動，撞到邊由
+  // overscroll-behavior: contain 擋住 —— 完全不靠能不能取消事件。點擊與 hover 改由
+  // 清單依座標判斷。
+  function pillHit(e) {
+    if (!state.followPaused) return false;
+    const pill = document.getElementById('el-follow-pill');
+    if (!pill) return false;
+    const r = pill.getBoundingClientRect();
+    return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+  }
+
+  function onPillPointerDown(e) {
+    if (!pillHit(e)) return;
+    e.preventDefault();               // 不要順便選到底下的字幕文字
+    e.stopImmediatePropagation();
+  }
+
+  function onPillClick(e) {
+    if (!pillHit(e)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();     // 不要觸發底下那句的挑字／跳播／複製
+    setPillHover(false);
+    resumeFollow();
+  }
+
+  function onPillHover(e) {
+    setPillHover(pillHit(e));
+  }
+
+  function setPillHover(on) {
+    const pill = document.getElementById('el-follow-pill');
+    const list = document.getElementById('el-cue-list');
+    if (pill) pill.classList.toggle('el-follow-hover', on);
+    if (list) list.classList.toggle('el-over-pill', on);
   }
 
   // 膠囊上的箭頭指向目前播放那句在哪個方向；那句就在畫面上時不畫箭頭
