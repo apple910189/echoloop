@@ -6,7 +6,7 @@
   window.__echoloopLoaded = true;
 
   // 版本號單一來源：tools/build_userscript.py 會從這裡讀取並同步 manifest.json 與 userscript 頭
-  const ECHOLOOP_VERSION = '0.61.2';
+  const ECHOLOOP_VERSION = '0.61.3';
   const STORAGE_KEY = 'echoloop-settings';
   // 設定頁按過「刪除全部」之後，這一頁記憶體裡還留著刪除前的設定、選段與詞義。
   // 從那一刻起到重新整理為止，什麼都不寫（見 wipePageData）—— 否則下一次存設定、
