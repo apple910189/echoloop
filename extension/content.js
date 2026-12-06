@@ -4118,6 +4118,8 @@
   // 捲軸）就暫停，字幕下方浮出一顆半透明的膠囊鈕，點了回到目前那句並繼續跟隨。
   // 狀態不存：重開頁面一定是跟隨中。
   function pauseFollow() {
+    // 捲回去的半路上使用者又自己捲了：停掉動畫，不要跟他搶
+    stopFollowAnim();
     if (state.followPaused || !state.cues.length) return;
     state.followPaused = true;
     updateFollowPill();
@@ -4130,7 +4132,41 @@
     const row = listNode && listNode.querySelector('.el-cue.el-cue-active');
     if (!row) return;
     const tight = listNode.clientHeight < row.offsetHeight * 1.5;
-    row.scrollIntoView({ block: tight ? 'start' : 'center', behavior: 'smooth' });
+    const lr = listNode.getBoundingClientRect();
+    const rr = row.getBoundingClientRect();
+    const max = listNode.scrollHeight - listNode.clientHeight;
+    const target = clamp(listNode.scrollTop + (rr.top - lr.top)
+      - (tight ? 0 : (listNode.clientHeight - rr.height) / 2), 0, Math.max(0, max));
+    animateScroll(listNode, target);
+  }
+
+  // 「回到當前字幕」自己捲，不用 scrollIntoView smooth：那個速度由瀏覽器決定，調不了。
+  // 時間照 Chrome 原本的曲線縮成 2/3（快 50%）。v0.61.3 在假 watch 頁量 Chrome 的
+  // smooth：321px ≈ 431ms、1321px ≈ 1127ms、2595px ≈ 1191ms（約 1.2s 封頂），近似成
+  // min(1200, 207 + 0.7·距離)，再 ÷1.5。播放中的自動跟隨仍用 scrollIntoView，沒有改。
+  let followAnim = 0;
+
+  function stopFollowAnim() {
+    if (followAnim) cancelAnimationFrame(followAnim);
+    followAnim = 0;
+  }
+
+  function animateScroll(node, target) {
+    stopFollowAnim();
+    const from = node.scrollTop;
+    const dist = target - from;
+    if (Math.abs(dist) < 1) return;
+    const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduce) { node.scrollTop = target; return; }
+    const dur = Math.min(800, 138 + 0.465 * Math.abs(dist));
+    const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+    const t0 = performance.now();
+    const step = (now) => {
+      const t = Math.min(1, (now - t0) / dur);
+      node.scrollTop = from + dist * ease(t);
+      followAnim = t < 1 ? requestAnimationFrame(step) : 0;
+    };
+    followAnim = requestAnimationFrame(step);
   }
 
   // 膠囊上的箭頭指向目前播放那句在哪個方向；那句就在畫面上時不畫箭頭

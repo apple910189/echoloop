@@ -690,8 +690,7 @@
   font: 600 12px/1.4 "Roboto", "Noto Sans TC", sans-serif;
   white-space: nowrap;
   cursor: pointer;
-  /* 速度是 v0.61.0 的 1.5 倍（時間 ÷1.5）：原本浮出來慢半拍，像卡住 */
-  transition: opacity 0.12s ease, transform 0.15s cubic-bezier(0.2, 0.9, 0.3, 1.2), background 0.1s;
+  transition: opacity 0.18s ease, transform 0.22s cubic-bezier(0.2, 0.9, 0.3, 1.2), background 0.15s;
 }
 
 .el-follow-pill.el-follow-show {
@@ -705,7 +704,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .el-follow-pill { transition: opacity 0.12s ease; }
+  .el-follow-pill { transition: opacity 0.18s ease; }
 }
 
 .el-cue {
