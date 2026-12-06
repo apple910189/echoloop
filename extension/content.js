@@ -3865,6 +3865,14 @@
     followPill.type = 'button';
     followPill.title = '回到目前播放的字幕並繼續跟隨';
     followPill.addEventListener('click', resumeFollow);
+    // 膠囊浮在清單上面但不是它的子元素，滾輪落在膠囊上不會捲到清單，而是一路
+    // 串到 YouTube 的頁面。攔下來轉給清單：使用者是在「字幕上」捲，膠囊只是剛好在那
+    followPill.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? list.clientHeight : 1;
+      stopFollowAnim();
+      list.scrollTop += e.deltaY * unit;
+    }, { passive: false });
 
     sidebar.append(compactGrip, header, tools, segList, list, followPill);
     const host = workHost();

@@ -516,7 +516,8 @@ max-rows（預設 1000 列）限制，也沒有 `ask_answers`。要完整的一�
 - **不加模糊底**（v0.61.1）：v0.61.0 用了 `backdrop-filter: blur` 疊 0.62 深色，實際看起來是一塊
   實心，底下字幕完全透不出來。改成跟 `.el-w-now` 一樣的 0.45 藍底＋同色外圈
 - **不存**：重開頁面、換影片一定是跟隨中。舊設定裡的 `autoScroll` 直接忽略
-- 膠囊是 `#el-sidebar` 的絕對定位子元素，`stackMinHeight` 量高度時要跳過它
+- 膠囊是 `#el-sidebar` 的絕對定位子元素，`stackMinHeight` 量高度時要跳過它。它不在清單裡，
+  滾輪落在膠囊上會一路串到 YouTube 頁面，所以膠囊自己攔 `wheel`（非 passive）轉給清單
 
 ### AI 提問（2026-08-03）
 
