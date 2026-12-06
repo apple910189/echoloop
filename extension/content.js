@@ -258,6 +258,7 @@
     panelCollapsed: false,// 標題列眼睛鈕的收合：面板縮成一顆 EL 圓鈕
     hoverToggle: true,    // 游標碰到眼睛鈕／EL 圓鈕就開合（桌面版，⚙ 裡可關）
     dblToggle: true,      // 點兩下網頁空白處開合（桌面版，⚙ 裡可關；見 isBlankSpot）
+    glossPos: 'left',     // 詞義方塊的位置：'left' 字幕區左側與該字對齊、'above' 該字正上方（⚙ 裡切換）
     clickCollapsed: false,// 是「點」眼睛鈕收起來的：只認點 EL 圓鈕展開，碰到與點兩下都不開
     panelPos: null,       // {left, top}，null 表示用預設右下角
     panelSize: null,      // 拉過角之後的 {width, height}，null 表示內容撐開的自動大小
@@ -304,6 +305,7 @@
       if (typeof s.panelCollapsed === 'boolean') state.panelCollapsed = s.panelCollapsed;
       if (typeof s.hoverToggle === 'boolean') state.hoverToggle = s.hoverToggle;
       if (typeof s.dblToggle === 'boolean') state.dblToggle = s.dblToggle;
+      if (s.glossPos === 'left' || s.glossPos === 'above') state.glossPos = s.glossPos;
       if (typeof s.clickCollapsed === 'boolean') state.clickCollapsed = s.clickCollapsed;
       if (typeof s.glossEnabled === 'boolean') state.glossEnabled = s.glossEnabled;
       if (typeof s.glossDailyCap === 'number') state.glossDailyCap = clamp(s.glossDailyCap, 0, 10000);
@@ -344,6 +346,7 @@
         panelCollapsed: state.panelCollapsed,
         hoverToggle: state.hoverToggle,
         dblToggle: state.dblToggle,
+        glossPos: state.glossPos,
         clickCollapsed: state.clickCollapsed,
         panelPos: state.panelPos,
         panelSize: state.panelSize,
@@ -3665,14 +3668,23 @@
     if (SRC_LABEL[src]) node.appendChild(el('div', 'el-gloss-src', SRC_LABEL[src]));
     node.style.display = '';
 
-    // 錨在側欄左緣、與該字垂直對齊，並夾在視窗範圍內
-    const sidebar = document.getElementById('el-sidebar');
     const rect = span.getBoundingClientRect();
     const box = node.getBoundingClientRect();
-    const sidebarLeft = sidebar ? sidebar.getBoundingClientRect().left : window.innerWidth;
-    let left = sidebarLeft - box.width - 10;
-    if (left < 8) left = 8;
-    let top = rect.top + rect.height / 2 - box.height / 2;
+    let left, top;
+    if (state.glossPos === 'above') {
+      // 該字正上方、水平置中；上面放不下（字在視窗最頂）就改放在字的下方
+      left = rect.left + rect.width / 2 - box.width / 2;
+      top = rect.top - box.height - 6;
+      if (top < 8) top = rect.bottom + 6;
+    } else {
+      // 錨在側欄左緣、與該字垂直對齊
+      const sidebar = document.getElementById('el-sidebar');
+      const sidebarLeft = sidebar ? sidebar.getBoundingClientRect().left : window.innerWidth;
+      left = sidebarLeft - box.width - 10;
+      top = rect.top + rect.height / 2 - box.height / 2;
+    }
+    // 夾在視窗範圍內
+    left = Math.max(8, Math.min(left, window.innerWidth - box.width - 8));
     top = Math.max(8, Math.min(top, window.innerHeight - box.height - 8));
     node.style.left = `${Math.round(left)}px`;
     node.style.top = `${Math.round(top)}px`;
@@ -5512,7 +5524,25 @@
     toggleRow.append(el('span', 'el-label', '開合'),
       toggleCheck('hoverToggle', '游標碰到', '游標碰到眼睛鈕或 EL 圓鈕就收合／展開（不勾就要點）'),
       toggleCheck('dblToggle', '點兩下空白處', '在網頁上原本點兩下沒反應的空白處點兩下，收合／展開面板（影片、文字、按鈕上不算）'));
-    const settingsRows = [alphaRow, subSizeRow, askSizeRow, toggleRow];
+    // 詞義方塊的位置：左側（預設，不遮字幕）或該字正上方（視線不用離開字幕）
+    const glossPosRow = el('div', 'el-row');
+    const glossPosSel = el('select', 'el-dl-lang');
+    glossPosSel.id = 'el-gloss-pos';
+    glossPosSel.title = '游標停在字幕單字上時，詞義方塊出現的位置';
+    for (const [v, t] of [['left', '左側'], ['above', '該字上方']]) {
+      const o = el('option', null, t);
+      o.value = v;
+      glossPosSel.appendChild(o);
+    }
+    glossPosSel.value = state.glossPos;
+    glossPosSel.addEventListener('change', () => {
+      state.glossPos = glossPosSel.value === 'above' ? 'above' : 'left';
+      saveSettings();
+      cancelHover();
+      hideGloss();
+    });
+    glossPosRow.append(el('span', 'el-label', '詞義位置'), glossPosSel);
+    const settingsRows = [alphaRow, subSizeRow, askSizeRow, toggleRow, glossPosRow];
     if (!nativeBridge) {
       const keyRow = el('div', 'el-row');
       const keyStatus = el('span', 'el-gloss-usage');
