@@ -43,11 +43,10 @@ EchoLoop 是一個在 YouTube 上練英文聽力的 Chrome 擴充功能：調速
 | 登入狀態 | 登入後的存取憑證（token）與你的 email。不會存你的密碼 |
 | 待同步項目 | 登入時、還沒送上雲端的紀錄（例如離線時查的字），上限 2,000 筆 |
 
-另外，在 YouTube 網站自己的儲存空間（`localStorage`）裡，EchoLoop 只留兩個旗標
-（舊版快取是否已搬家、上一次刪除資料的時間），不含任何你的內容。早期版本曾把詞義
-快取存在 YouTube 網站的 IndexedDB；新版會把它複製進擴充功能，但原本那份會留到你
-「刪除我所有的資料」或清除 YouTube 的網站資料為止。v0.59.0 以前的版本
-把設定、選段與用量放在那裡；升級後第一次開 YouTube 時會自動搬進擴充功能的儲存空間。
+在 YouTube 網站自己的儲存空間（`localStorage`）裡，EchoLoop 只留一個時間戳（上一次
+刪除資料的時間），不含任何你的內容。舊版本曾把設定、選段與用量放在 YouTube 網站的
+`localStorage`、把詞義快取放在 YouTube 網站的 IndexedDB；升級後開 YouTube 時，這些會
+自動搬進擴充功能的儲存空間，搬完就從 YouTube 網站那邊刪掉。
 
 **一個你應該知道的技術限制：** EchoLoop 要控制 YouTube 的播放器，所以有一部分程式
 必須跟 YouTube 網頁的程式跑在同一個頁面裡。在 YouTube 分頁上，你的設定、選段與用量

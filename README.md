@@ -419,14 +419,36 @@ YouTube 播放器的 JS 物件，是另一個量級的改寫。
 - `localStorage` 的資料比上一次「刪除全部」還舊（`wipeEpoch` > `echoloop-wipe-seen`）就
   整份丟掉不搬：用戶刪除時這個分頁沒開，那份就一直躺在那裡，搬進來等於把刪掉的救回來。
   `wipeEpoch` 跟著讀取一起回來，不必另外問 service worker
-- `echoloop-gloss-migrated`（舊 IndexedDB 搬家旗標）與 `echoloop-wipe-seen` 留在
-  `localStorage`：它們描述的是 youtube.com 那個 origin 裡的東西
+- `echoloop-wipe-seen` 留在 `localStorage`：它描述的是 youtube.com 那個 origin 裡的東西。
+  （`echoloop-gloss-migrated` 原本也留著，v0.59.2 起連同舊 IndexedDB 一起清掉，見下一節）
 
 測試：`node tools/test_page_store.js` —— 真的 content.js 加真的 bridge.js，共用假的
 `window` 與 `chrome.storage`，兩個分頁共用一份儲存。搬家的四種情況、就緒前不寫、
 bridge 晚到與不在、兩個分頁同時記用量、回聲不倒回、白名單（YouTube 頁面腳本讀不到也
 寫不了 token 與金鑰）、刪除後不寫回、userscript 照舊用 `localStorage`。12 個把關各拿掉
 一次，測試都會紅。
+
+### 舊 IndexedDB 詞義快取：搬完就刪（2026-12-06，v0.59.2）
+
+早期的詞義快取在 youtube.com 的 IndexedDB `echoloop`。有擴充功能之後 `migrateIdbOnce`
+會把它搬進 `chrome.storage.local`，但以前**搬完只立旗標、資料庫原封不動**：用戶的詞義
+一直留在 YouTube 的 origin（頁面腳本讀得到、移除擴充功能也不消失），設定頁的匯出與
+刪除都看不到它。寫隱私政策時對程式碼才發現。
+
+現在：
+
+- **確定寫進擴充功能之後才刪**，寫失敗就留著下次再搬 —— 那些是付過錢的詞義
+- **不再靠 `echoloop-gloss-migrated` 旗標**，看到就清掉。擴充功能儲存出錯時
+  `cachePutMany` 會退回寫 IndexedDB；旗標說「搬過了」的話，那些字就永遠搬不過來、接著
+  被刪掉。改成每次開頁用 `indexedDB.databases()` 看資料庫在不在，在就搬、搬完就刪
+- **資料庫不在就不打開**：`indexedDB.open` 會順手建出一個空的
+- **刪之前先關自己的連線**：`deleteDatabase` 要等所有連線關閉，搬家時 `idbGetAll` 開的
+  那條還握在手上，不關的話會一直 blocked。別的 YouTube 分頁也開著時一樣會 blocked，
+  刪除排在那裡、那些分頁關掉就完成
+- **iOS 不受影響**：沒有擴充功能儲存，`cacheBackend()` 是 `idb`，IndexedDB 是正本
+
+測試：`node tools/test_idb_cleanup.js`（假的 indexedDB 照真的規則：open 非同步、有連線開著
+時 deleteDatabase blocked）。6 個把關各拿掉一次，測試都會紅。
 
 ### 紀錄儀表板（2026-08-03，v0.25.0）
 
@@ -1767,11 +1789,10 @@ content.js 只有一份，內部以 `IS_MOBILE_YT`（`location.hostname === 'm.y
 | `echoloop-gloss-usage` | 今日次數、token、金額（依 UTC 日期歸零）與累計金額 | 今日欄位每天歸零 | ❌（但每次呼叫另記一筆 `usage_events`） |
 | `echoloop-cloud-seeded` | 一次性旗標：接上雲端前的設定與選段已經整份推過 | 永久 | — |
 
-**youtube.com 的 `localStorage`**（擴充功能裡只剩這兩個，都是描述那個 origin 本身的旗標）
+**youtube.com 的 `localStorage`**（擴充功能裡只剩這一個，描述的是那個 origin 本身）
 
 | 鍵 | 內容 | 壽命 | 上雲 |
 |---|---|---|---|
-| `echoloop-gloss-migrated` | 舊版 IndexedDB 詞義快取已經搬進擴充功能 | 永久 | — |
 | `echoloop-wipe-seen` | 這一頁上次清理對應的刪除時間（見「刪除資料」） | 永久 | — |
 
 `echoloop-gloss-ready` / `-req` / `-res`、`echoloop-kv-req` / `-res` / `-changed` 是
@@ -1793,7 +1814,8 @@ postMessage 的頻道名稱，不是儲存。
 | `pulledState` | 「從雲端還原」拉回來、等 YouTube 分頁合併的設定與選段 | 合併後覆寫 | — |
 
 **IndexedDB `echoloop`（store `gloss`）**：舊版詞義快取。有擴充功能時會搬進
-`chrome.storage.local`；只有沒有擴充功能空間的環境（iOS）還在用。
+`chrome.storage.local`，**搬完就刪**（v0.59.2，見「舊 IndexedDB 詞義快取」）；只有沒有
+擴充功能空間的環境（iOS）還在用。
 
 **打包在擴充功能裡的檔案**（不是用戶資料，但上架時一定要處理）
 
@@ -1874,8 +1896,7 @@ postMessage 的頻道名稱，不是儲存。
    `chrome-web-store.md` 最後一節。寫的過程中發現的：
    - ~~`activeTab` 用不到~~：v0.59.1 拿掉（`host_permissions` 已經涵蓋 YouTube）
    - ~~`https://*.supabase.co/*` 太寬~~：`pack_extension.py` 打包時換成實際專案的網址
-   - 舊版 IndexedDB 詞義快取搬進擴充功能後沒有刪，會留在 youtube.com 的 origin 直到
-     「刪除所有資料」或清網站資料（政策照實寫了）
+   - ~~舊版 IndexedDB 詞義快取搬完沒有刪~~：v0.59.2 起搬完就刪
 6. **iOS 要不要上雲**：不上雲的話，iOS 用戶的資料只存在那支手機上，要在政策裡講明
 
 ## 版本與分支規範（2026-07-31）
