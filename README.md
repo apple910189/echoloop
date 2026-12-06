@@ -509,7 +509,7 @@ max-rows（預設 1000 列）限制，也沒有 `ask_answers`。要完整的一�
   `target === list` 且 `offsetX >= clientWidth`（捲軸不屬於任何一列）
 - **捲回去的速度自己算**（v0.61.4）：`scrollIntoView` smooth 的速度由瀏覽器決定、調不了。
   量 Chrome 的曲線（321px ≈ 431ms、1321px ≈ 1127ms、2595px ≈ 1191ms，約 1.2s 封頂），
-  `animateScroll` 用 2/3 的時間（`min(800, 138 + 0.465·距離)` ms）自己捲。捲到一半使用者
+  `animateScroll` 用 0.30 倍的時間（`min(360, 62 + 0.21·距離)` ms；v0.61.4 的 2/3 嫌慢）自己捲。捲到一半使用者
   又捲就停（`pauseFollow` 會 `stopFollowAnim`），不跟人搶。播放中的自動跟隨沒改
 - **點一句跳播也會恢復跟隨**：那是「從這裡開始聽」，這句本來就在眼前；不恢復的話播下去
   字幕會一路跑出畫面

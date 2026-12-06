@@ -4141,9 +4141,10 @@
   }
 
   // 「回到當前字幕」自己捲，不用 scrollIntoView smooth：那個速度由瀏覽器決定，調不了。
-  // 時間照 Chrome 原本的曲線縮成 2/3（快 50%）。v0.61.3 在假 watch 頁量 Chrome 的
-  // smooth：321px ≈ 431ms、1321px ≈ 1127ms、2595px ≈ 1191ms（約 1.2s 封頂），近似成
-  // min(1200, 207 + 0.7·距離)，再 ÷1.5。播放中的自動跟隨仍用 scrollIntoView，沒有改。
+  // 時間是 Chrome 原本曲線的 0.30 倍。v0.61.3 在假 watch 頁量 Chrome 的 smooth：
+  // 321px ≈ 431ms、1321px ≈ 1127ms、2595px ≈ 1191ms（約 1.2s 封頂），近似成
+  // min(1200, 207 + 0.7·距離)，再 ×0.3。v0.61.4 用 2/3 還是嫌慢。
+  // 播放中的自動跟隨仍用 scrollIntoView，沒有改。
   let followAnim = 0;
 
   function stopFollowAnim() {
@@ -4158,7 +4159,7 @@
     if (Math.abs(dist) < 1) return;
     const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (reduce) { node.scrollTop = target; return; }
-    const dur = Math.min(800, 138 + 0.465 * Math.abs(dist));
+    const dur = Math.min(360, 62 + 0.21 * Math.abs(dist));
     const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
     const t0 = performance.now();
     const step = (now) => {
