@@ -1238,6 +1238,106 @@ async function deleteAccount() {
   }
 }
 
+// ---------- 整包匯出 ----------
+//
+// 一個檔涵蓋「這個用戶在 EchoLoop 留下的一切」：雲端九張表的每一列，加上這台
+// 裝置的擴充功能儲存。給用戶自己留存或帶走用，也是上架後回應「我要我的資料」
+// 的那個按鈕。
+//
+// **最怕的是不完整卻看起來完整。** Supabase 的 PostgREST 有 max-rows（預設 1000），
+// 要求 limit=10000 只會拿到 1000 列，而且不報錯 —— 儀表板的匯出就是這樣。所以：
+//   1. 一律分頁，以主鍵排序（排序欄不唯一的話，offset 分頁會重複或漏列）
+//   2. 拿到「空的一頁」才停，不是「比要求的少」就停：伺服器的 max-rows 比我們要的
+//      小時，每一頁都「比要求的少」，看到短頁就停等於只拿第一頁
+//   3. 任何一張表失敗就整份失敗，不產生缺表的檔案
+//
+// 本地只匯出擴充功能的 chrome.storage.local，而且**拿掉憑證**：sbSession 是登入
+// token（拿到檔案的人就能以你的身分讀寫雲端），userApiKey 是你的 Anthropic 金鑰。
+// 匯出檔會被存進下載資料夾、傳給別人、貼到 issue，不能帶著這兩樣。
+//
+// YouTube 頁面 localStorage 裡的設定、選段、用量這裡拿不到（service worker 碰不到
+// youtube.com 的 origin）。登入時雲端有一份 settings／loops／usage_events 會在檔案
+// 裡；沒登入就沒有 —— 這是「上架前的缺口」第 4 項要解決的事。
+
+// 每張表的主鍵（不含 user_id，篩選已經限定在同一個用戶）。test_export.js 會拿它對
+// supabase/schema.sql 的 primary key，也會檢查跟 SYNC_TABLES 是同一組表。
+const EXPORT_ORDER = {
+  ask_sessions: 'id',
+  ask_messages: 'client_id',
+  usage_events: 'client_id',
+  gloss_global: 'word',
+  gloss_video: 'video_id,lang,word',
+  translations: 'video_id,lang,sent_hash',
+  ask_answers: 'video_id,lang,req_hash',
+  loops: 'video_id,client_id',
+  settings: 'user_id',
+};
+const EXPORT_PAGE = 1000;
+// 一張表最多翻幾頁。正常用不到；擋的是「伺服器不理 offset、每頁都回同一批」
+// 這種情況讓匯出永遠跑不完。
+const EXPORT_MAX_PAGES = 1000;
+const EXPORT_SECRET_KEYS = new Set(['sbSession', USER_KEY]);
+
+async function exportTable(sb, uid, table) {
+  const rows = [];
+  for (let page = 0; page < EXPORT_MAX_PAGES; page++) {
+    const res = await sb.sbFetch(`${table}?select=*&user_id=eq.${encodeURIComponent(uid)}`
+      + `&order=${EXPORT_ORDER[table]}&limit=${EXPORT_PAGE}&offset=${rows.length}`);
+    if (!res.ok) return res;
+    const got = Array.isArray(res.data) ? res.data : [];
+    if (!got.length) return { ok: true, rows };
+    rows.push(...got);
+  }
+  return { ok: false, code: 'toolarge', error: `${table} 超過 ${EXPORT_MAX_PAGES} 頁` };
+}
+
+async function exportAll() {
+  let appVersion = '';
+  try { appVersion = chrome.runtime.getManifest().version; } catch (e) { /* 測試環境沒有 */ }
+  const out = {
+    format: 'echoloop-export',
+    format_version: 1,
+    app_version: appVersion,
+    exported_at: new Date().toISOString(),
+    account: null,
+    cloud: null,
+    local: null,
+    not_included: [
+      'YouTube 分頁 localStorage 裡的設定、選段與今日用量（未登入時雲端也沒有副本）',
+      '其他裝置上的本地快取',
+      '登入 token 與 Anthropic API 金鑰（刻意排除）',
+    ],
+  };
+
+  const sb = supa();
+  const conf = sb ? await sb.loadConfig() : null;
+  const session = conf ? await sb.getSession() : null;
+  if (session && session.user) {
+    const uid = session.user.id;
+    out.account = { id: uid, email: session.user.email || null, project: conf.url || null };
+    const tables = {};
+    const counts = {};
+    for (const t of Object.keys(EXPORT_ORDER)) {
+      const r = await exportTable(sb, uid, t);
+      if (!r.ok) {
+        return { ok: false, code: r.code || 'cloud', table: t,
+                 error: `${t} 讀取失敗：${r.error || r.code || r.status || ''}` };
+      }
+      tables[t] = r.rows;
+      counts[t] = r.rows.length;
+    }
+    out.cloud = { tables, counts };
+  }
+
+  const all = await chrome.storage.local.get(null);
+  const local = {};
+  for (const [k, v] of Object.entries(all)) if (!EXPORT_SECRET_KEYS.has(k)) local[k] = v;
+  out.local = { 'chrome.storage.local': local };
+
+  return { ok: true, data: out, signedIn: Boolean(out.account),
+           counts: out.cloud ? out.cloud.counts : null, localKeys: Object.keys(local).length };
+}
+
 // ---------- 提問紀錄的讀取 ----------
 //
 // 只開放這兩個具名操作，不開放任意查詢（見本節開頭的說明）。
@@ -1371,6 +1471,18 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       return false;
     }
     (msg.type === 'wipeAll' ? wipeAll() : deleteAccount()).then(sendResponse)
+      .catch(e => sendResponse({ ok: false, code: 'internal', error: String(e && e.message || e) }));
+    return true;
+  }
+
+  // 匯出檔裡是整份觀看紀錄與問過的每一個問題 —— 跟刪除一樣，只讓擴充功能自己的
+  // 頁面要。YouTube 上的任何頁面腳本都能經 bridge 送訊息過來。
+  if (msg.type === 'exportAll') {
+    if (!fromExtensionPage(_sender)) {
+      sendResponse({ ok: false, code: 'forbidden' });
+      return false;
+    }
+    exportAll().then(sendResponse)
       .catch(e => sendResponse({ ok: false, code: 'internal', error: String(e && e.message || e) }));
     return true;
   }

@@ -55,7 +55,7 @@
     .row { display: flex; gap: 10px; align-items: center; }
     .msg { margin-top: 12px; font-size: 13px; min-height: 1.6em; }
     .msg.err { color: var(--err); white-space: pre-wrap; }
-    .msg.ok { color: var(--ok); }
+    .msg.ok { color: var(--ok); white-space: pre-wrap; }
     dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; margin: 0; }
     dt { color: var(--muted); }
     dd { margin: 0; word-break: break-all; }
@@ -170,6 +170,19 @@
     <p class="note">
       登出只影響這台裝置，雲端的紀錄不會刪除。未登入時外掛照常運作，只是不留紀錄。
     </p>
+  </section>
+
+  <!-- 匯出。放在刪除的正上方：要刪之前先帶走一份，是最自然的順序。 -->
+  <section id="export">
+    <h2>匯出資料</h2>
+    <p class="note" id="export-scope">
+      一個 JSON 檔：雲端上的提問紀錄、詞義、譯文、提問回答、選段、設定、用量紀錄，
+      加上這台裝置的詞庫與譯文快取。不含登入 token 與 API 金鑰。
+    </p>
+    <div class="row">
+      <button id="export-go">下載我所有的資料</button>
+    </div>
+    <div class="msg" id="export-msg"></div>
   </section>
 
   <!-- 刪除。兩種都要打字確認：按鈕點錯一下就把付過錢的詞庫與所有紀錄抹掉，
