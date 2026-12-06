@@ -1736,11 +1736,121 @@
   height: 100vh;
 }
 
-/* 提問所選內容列上的「直接問」：跟按鈕同一列，不要被擠到換行 */
-.el-ask-direct {
+/* ---------- AI 互動模式 ----------
+   進去之後點字幕的意思整個變了（點字＝圈範圍＝送 API），所以要一眼看得出「現在是
+   另一種狀態」：平常的主色是藍，這裡整個工作區換成紫 —— 外框發光、頂端一條流動的
+   漸層、字幕底色帶紫、可點的字是紫色虛線、提問標題列換成紫色漸層。
+   不只換一顆按鈕的顏色：按鈕在提問那半，眼睛盯著的是字幕。 */
+
+/* 入口鈕：平常帶一點紫，跟其他灰鈕分得開，又不像已經開著 */
+.el-ai-btn {
   flex-shrink: 0;
   white-space: nowrap;
-  font-size: 12px;
+  border-color: rgba(167, 139, 250, 0.6);
+  color: #c4b5fd;
+}
+
+.el-ai-btn.el-btn-on,
+.el-ai-btn.el-btn-on:hover {
+  background: linear-gradient(135deg, #8b5cf6, #d946ef);
+  border-color: #c4b5fd;
+  color: #fff;
+}
+
+#el-stack.el-ai-mode,
+#el-ask.el-ai-mode.el-ask-detached,
+#el-dock.el-ai-mode {
+  border-color: rgba(167, 139, 250, 0.75);
+  box-shadow: 0 0 0 1px rgba(167, 139, 250, 0.55), 0 0 22px rgba(139, 92, 246, 0.45);
+  animation: el-ai-glow 2.4s ease-in-out infinite;
+}
+
+/* 頂端那條流動的漸層：狀態「活著」的感覺，而且不佔任何版面 */
+#el-stack.el-ai-mode::before,
+#el-dock.el-ai-mode::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 3px;
+  z-index: 5;
+  pointer-events: none;
+  background: linear-gradient(90deg, #8b5cf6, #d946ef, #38bdf8, #8b5cf6);
+  background-size: 300% 100%;
+  animation: el-ai-flow 3s linear infinite;
+}
+
+@keyframes el-ai-glow {
+  0%, 100% { box-shadow: 0 0 0 1px rgba(167, 139, 250, 0.55), 0 0 14px rgba(139, 92, 246, 0.3); }
+  50% { box-shadow: 0 0 0 1px rgba(196, 181, 253, 0.85), 0 0 26px rgba(168, 85, 247, 0.55); }
+}
+
+@keyframes el-ai-flow {
+  from { background-position: 0% 0; }
+  to { background-position: 300% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #el-stack.el-ai-mode,
+  #el-ask.el-ai-mode.el-ask-detached,
+  #el-dock.el-ai-mode,
+  #el-stack.el-ai-mode::before,
+  #el-dock.el-ai-mode::before {
+    animation: none;
+  }
+}
+
+/* 字幕那半：底色帶一層紫 */
+#el-sidebar.el-ai-mode {
+  background-image: linear-gradient(180deg, rgba(139, 92, 246, 0.14), rgba(139, 92, 246, 0.05));
+}
+
+/* 挑字的標示從藍換紫（選段仍是藍：那是另一種模式） */
+.el-sidebar.el-ai-mode.el-picking .el-w,
+.el-sidebar.el-ai-mode.el-picking .el-w-skip {
+  border-bottom-color: rgba(196, 181, 253, 0.55);
+}
+
+.el-sidebar.el-ai-mode.el-picking .el-w:hover,
+.el-sidebar.el-ai-mode.el-picking .el-w-skip:hover {
+  background: rgba(168, 85, 247, 0.4);
+  border-bottom-color: #c4b5fd;
+}
+
+.el-sidebar.el-ai-mode.el-picking .el-w.el-w-from,
+.el-sidebar.el-ai-mode.el-picking .el-w.el-w-from:hover {
+  background: #c4b5fd;
+  color: #1e1033;
+  border-bottom-color: #c4b5fd;
+}
+
+/* 提問那半：標題列換成紫色漸層，標題白字 */
+#el-ask.el-ai-mode .el-ask-header {
+  background: linear-gradient(90deg, rgba(139, 92, 246, 0.55), rgba(217, 70, 239, 0.3));
+  border-bottom-color: rgba(196, 181, 253, 0.5);
+}
+
+#el-ask.el-ai-mode .el-ask-title {
+  color: #fff;
+  letter-spacing: 0.02em;
+}
+
+#el-ask.el-ai-mode .el-ask-ctx {
+  background: rgba(139, 92, 246, 0.16);
+  border-bottom-color: rgba(167, 139, 250, 0.4);
+}
+
+#el-ask.el-ai-mode .el-ask-ctx-time { color: #c4b5fd; }
+#el-ask.el-ai-mode .el-ask-ctx-text { color: #ede9fe; }
+#el-ask.el-ai-mode .el-ask-ctx-empty { color: #c4b5fd; }
+
+#el-ask.el-ai-mode .el-ask-list {
+  background: rgba(139, 92, 246, 0.05);
+}
+
+#el-ask.el-ai-mode .el-ask-input {
+  border-color: rgba(167, 139, 250, 0.6);
 }
 
 /* ---------- 主面板：跳轉的單位、循環開關 ---------- */

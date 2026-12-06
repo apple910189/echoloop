@@ -244,7 +244,7 @@
     askOpen: true,        // 工作區裡的 AI 提問那半是否開著（關掉後字幕佔滿整塊）
     askSide: 'bottom',    // AI 提問在字幕的哪一側：bottom / top / left / right（桌面版）
     askDetached: false,   // AI 提問從工作區分離成獨立浮動視窗（桌面版）
-    askDirect: false,     // 圈完字幕直接請 AI 解釋，不必再按建議或打字
+    aiMode: false,        // AI 互動模式：一直處在圈字狀態，圈完就直接問（不存，見 setAiMode）
     askPos: null,         // 分離後提問視窗的 {left, top, width, height}
     subCompact: false,    // 精簡模式：字幕那半只留字幕列表，標題列與工具列收掉（桌面版）
     loopOpen: false,      // 主面板「循環」那組（選段／A／B／清除）展開與否（桌面版）
@@ -288,7 +288,6 @@
       if (typeof s.askOpen === 'boolean') state.askOpen = s.askOpen;
       if (ASK_SIDES.includes(s.askSide)) state.askSide = s.askSide;
       if (typeof s.askDetached === 'boolean') state.askDetached = s.askDetached;
-      if (typeof s.askDirect === 'boolean') state.askDirect = s.askDirect;
       state.askPos = isBox(s.askPos) ? s.askPos : null;
       if (typeof s.subCompact === 'boolean') state.subCompact = s.subCompact;
       if (typeof s.loopOpen === 'boolean') state.loopOpen = s.loopOpen;
@@ -329,7 +328,6 @@
         askOpen: state.askOpen,
         askSide: state.askSide,
         askDetached: state.askDetached,
-        askDirect: state.askDirect,
         askPos: state.askPos,
         subCompact: state.subCompact,
         loopOpen: state.loopOpen,
@@ -885,6 +883,12 @@
   // （mode 'ask'）。點兩個字的操作、時間換算、跨句與倒著點的處理完全一樣，
   // 只有選完之後拿它去做什麼不同，所以共用同一套狀態。
   function startPick(mode = 'seg') {
+    // AI 互動模式下本來就一直在圈字：再按「選取」或 H 不是取消，是「起點重來」
+    if (mode === 'ask' && state.aiMode && state.pick && state.pick.mode === 'ask') {
+      state.pick.from = null;
+      updatePickUI();
+      return;
+    }
     if (state.pick) {
       const same = state.pick.mode === mode;
       cancelPick(same ? (mode === 'ask' ? '取消選取' : '取消選段') : null);
@@ -901,8 +905,60 @@
 
   function cancelPick(msg) {
     state.pick = null;
-    updatePickUI();
     if (msg) toast(msg);
+    // AI 互動模式裡取消的若是選段，回到圈字狀態；模式本身只由 setAiMode 結束
+    rearmAiPick();
+    updatePickUI();
+  }
+
+  // ---------- AI 互動模式 ----------
+  //
+  // 取代 v0.53 的「直接問」勾選框。那個勾只改「圈完之後會發生什麼」，每問一題還是得
+  // 先按「選取字幕」—— 連問三個片語就是按三次。互動模式是一個「狀態」：進去之後
+  // 字幕一直處在可圈字的樣子，圈完兩個字就送出解釋，送完立刻又可以圈下一段。
+  //
+  // 因為它改變了點字幕的意思（點字不再複製、不跳播、不出詞義），整個工作區要換一套
+  // 樣子讓人一眼看出「現在在另一種模式」，見 content.css 的 .el-ai-mode。
+  //
+  // 不存進設定也不進版面：重開頁面時直接落在「點字幕會送 API」的狀態太出乎意料。
+  function setAiMode(on) {
+    on = Boolean(on);
+    if (on === state.aiMode) return;
+    state.aiMode = on;
+    if (on) {
+      if (!state.askOpen) setAskOpen(true);
+      if (!state.workOpen) toggleWorkspace(true);
+      if (state.pick && state.pick.mode !== 'ask') state.pick = null;
+      cancelHover();
+      hideGloss();
+      rearmAiPick();
+      toast('AI 互動模式：在字幕上點起點和終點兩個字，圈完就直接問（Esc 離開）');
+    } else {
+      if (state.pick && state.pick.mode === 'ask') state.pick = null;
+      toast('已離開 AI 互動模式');
+    }
+    applyAiModeUI();
+    updatePickUI();
+    renderAsk();
+  }
+
+  function rearmAiPick() {
+    if (state.aiMode && !state.pick) state.pick = { mode: 'ask', from: null };
+  }
+
+  function applyAiModeUI() {
+    const on = state.aiMode;
+    for (const id of ['el-stack', 'el-dock', 'el-sidebar', 'el-ask']) {
+      const node = document.getElementById(id);
+      if (node) node.classList.toggle('el-ai-mode', on);
+    }
+    const title = document.querySelector('#el-ask .el-ask-title');
+    if (title) title.textContent = on ? '✦ AI 互動中' : 'AI 提問';
+    const btn = document.getElementById('el-ai-mode-btn');
+    if (btn) {
+      btn.classList.toggle('el-btn-on', on);
+      btn.textContent = on ? '離開互動' : '✦ AI 互動';
+    }
   }
 
   function pickWord(ci, pos, word) {
@@ -927,12 +983,14 @@
 
     if (mode === 'ask') {
       state.pick = null;
+      // AI 互動模式：送完立刻回到圈字狀態，下一段直接圈
+      rearmAiPick();
       updatePickUI();
-      // 直接問：上一題還在等回覆時不換內容也不送 —— 理由同 askCue（setAskContext 會
+      // 上一題還在等回覆時不換內容也不送 —— 理由同 askCue（setAskContext 會
       // 清掉 busy，連送兩次、兩次都付錢，先到的答案還會被丟掉）
-      if (state.askDirect && askState.busy) { toast('EchoLoop：上一個問題還在等回覆'); return; }
+      if (state.aiMode && askState.busy) { toast('EchoLoop：上一個問題還在等回覆'); return; }
       setAskContext({ text: rangeText(a, b), start, end, ci: a.ci, cj: b.ci });
-      if (state.askDirect) sendAsk(ASK_EXPLAIN);
+      if (state.aiMode) sendAsk(ASK_EXPLAIN);
       return;
     }
 
@@ -941,6 +999,7 @@
     state.segLoops.sort((x, y) => x.start - y.start);
     saveSegLoops();
     state.pick = null;
+    rearmAiPick();
     updatePickUI();
     activateSeg(seg.id);
     toast(`已存選段 ${fmtTime(start)}–${fmtTime(end)}`);
@@ -3504,7 +3563,12 @@
     if (!state.pick) return;
     const t = e.target;
     if (!t || !t.closest) return;
-    if (t.closest('#el-cue-list, #el-ask-pick, #el-pick-btn')) return;
+    if (t.closest('#el-cue-list, #el-ask-pick, #el-pick-btn, #el-ai-mode-btn')) return;
+    // AI 互動模式：點別處（打追問、按建議、調模型）不該離開模式，只把圈到一半的起點放掉
+    if (state.aiMode && state.pick.mode === 'ask') {
+      if (state.pick.from) { state.pick.from = null; updatePickUI(); }
+      return;
+    }
     cancelPick(state.pick.mode === 'ask' ? '取消選取' : '取消選段');
   }
 
@@ -3662,6 +3726,7 @@
     if (stack) return stack;
     stack = el('div', 'el-stack');
     stack.id = 'el-stack';
+    if (state.aiMode) stack.classList.add('el-ai-mode');
     stack.appendChild(buildSplitBar());
 
     // 貼齊右側時用左緣的把手調寬度（浮動時改用四個角，可同時改寬高）
@@ -3697,6 +3762,7 @@
     if (sidebar) sidebar.remove();
     sidebar = el('aside', 'el-sidebar');
     sidebar.id = 'el-sidebar';
+    if (state.aiMode) sidebar.classList.add('el-ai-mode');
     if (IS_MOBILE_YT) sidebar.classList.add('el-mobile');
 
     const header = el('div', 'el-sidebar-header');
@@ -4024,8 +4090,11 @@
     state.workOpen = open != null ? open : !state.workOpen;
     // 明確要開（按鈕或快捷鍵）就代表要看得到它，順手解除整體隱藏
     if (state.workOpen) state.panelHidden = false;
-    // 關掉就沒有字幕可以點了，挑字模式跟著結束（兩種模式都靠字幕列）
-    else if (state.pick) cancelPick(null);
+    // 關掉就沒有字幕可以點了，挑字模式跟著結束（兩種模式都靠字幕列），AI 互動也是
+    else {
+      if (state.aiMode) setAiMode(false);
+      if (state.pick) cancelPick(null);
+    }
     saveSettings();
     applyPanelVisibility();
     if (state.workOpen) {
@@ -4628,12 +4697,13 @@
     if (box) box.remove();
     box = el('div', 'el-ask');
     box.id = 'el-ask';
+    if (state.aiMode) box.classList.add('el-ai-mode');
     if (IS_MOBILE_YT) box.classList.add('el-mobile');
 
     // 這一列不是拖曳把手：拖的是整個工作區，把手在上半部那條字幕標題列。
     // 從中間拖一個容器沒有直覺可言，而且這裡擠著模型選單與歷史鈕，容易誤拖。
     const header = el('div', 'el-ask-header');
-    header.append(el('span', 'el-ask-title', 'AI 提問'));
+    header.append(el('span', 'el-ask-title', state.aiMode ? '✦ AI 互動中' : 'AI 提問'));
 
     const modelSelect = el('select', 'el-ask-model');
     modelSelect.id = 'el-ask-model';
@@ -4992,26 +5062,26 @@
     pick.title = '在字幕上點兩個單字圈出要問的內容（快捷鍵 H）';
     pick.addEventListener('click', () => startPick('ask'));
 
-    // 直接問：圈完就送出「解釋這段」，跟字幕列上的「問」同一個問題。放在選取鈕旁邊，
-    // 因為它改的就是「選完之後會發生什麼」
-    const directLabel = el('label', 'el-scroll-label el-ask-direct');
-    const directBox = el('input');
-    directBox.type = 'checkbox';
-    directBox.id = 'el-ask-direct';
-    directBox.checked = state.askDirect;
-    directBox.addEventListener('change', () => {
-      state.askDirect = directBox.checked;
-      saveSettings();
-    });
-    directLabel.title = '勾選後，圈完字幕直接請 AI 解釋（會呼叫 API）';
-    directLabel.append(directBox, document.createTextNode('直接問'));
+    // AI 互動（取代 v0.53 的「直接問」勾選框）：進入一個一直在圈字、圈完就送出
+    // 「解釋這段」的模式。見 setAiMode
+    const aiBtn = el('button', 'el-btn el-btn-sm el-ai-btn', state.aiMode ? '離開互動' : '✦ AI 互動');
+    aiBtn.id = 'el-ai-mode-btn';
+    aiBtn.classList.toggle('el-btn-on', state.aiMode);
+    aiBtn.title = state.aiMode
+      ? '離開 AI 互動模式（Esc）'
+      : '進入 AI 互動模式：一直處在選取字幕狀態，圈完兩個字就直接請 AI 解釋（會呼叫 API）';
+    aiBtn.addEventListener('click', () => setAiMode(!state.aiMode));
+    // 互動模式裡一直在圈字，「選取字幕／重選」那顆沒有事可做
+    const tools = state.aiMode ? [aiBtn] : [pick, aiBtn];
 
     if (!ctx) {
       // 手機版只留按鈕，不留那句說明。省高度的動機沒錯（dock 裡每一列都在跟答案
       // 搶高度），但上一版連整條一起收掉，等於把「選取字幕」這個入口從畫面上拿走
       // —— 字幕列上的「問」不是每個人都會發現，而且它一次只能選一句。
-      if (!IS_MOBILE_YT) bar.append(el('span', 'el-ask-ctx-empty', '尚未選取內容 —— 也可以直接發問'));
-      bar.append(pick, directLabel);
+      if (!IS_MOBILE_YT) bar.append(el('span', 'el-ask-ctx-empty', state.aiMode
+        ? '在字幕上點起點和終點兩個字 —— 圈完就送出'
+        : '尚未選取內容 —— 也可以直接發問'));
+      bar.append(...tools);
       bar.style.display = '';
       updatePickUI();
       return;
@@ -5034,7 +5104,7 @@
     clear.addEventListener('click', () => resetAsk());
 
     bar.style.display = '';
-    bar.append(time, text, pick, directLabel, clear);
+    bar.append(time, text, ...tools, clear);
     updatePickUI();
   }
 
@@ -5043,9 +5113,11 @@
     if (!list) return;
     list.replaceChildren();
     if (!askState.messages.length && !askState.busy) {
-      list.append(el('div', 'el-ask-empty', askState.ctx
-        ? '選好了 —— 點下面的建議或自己打一句問題'
-        : '按「選取字幕」在字幕上點兩個單字圈出要問的內容'));
+      list.append(el('div', 'el-ask-empty', state.aiMode
+        ? 'AI 互動中 —— 在字幕上點兩個字圈出範圍，圈完就直接問；也可以在下面打字追問'
+        : askState.ctx
+          ? '選好了 —— 點下面的建議或自己打一句問題'
+          : '按「選取字幕」在字幕上點兩個單字圈出要問的內容，或按「✦ AI 互動」連續圈連續問'));
       return;
     }
     for (const m of askState.messages) {
@@ -5465,6 +5537,7 @@
     if (!dock) {
       dock = el('div', 'el-dock');
       dock.id = 'el-dock';
+      if (state.aiMode) dock.classList.add('el-ai-mode');
       dock.appendChild(buildSplitBar());
       document.body.appendChild(dock);
     }
@@ -5601,6 +5674,8 @@
       renderAsk();
       updateUsageLabel();
     } else {
+      // 看不到回答的互動模式沒有意義：圈完送出去，答案卻在收起來的那半
+      if (state.aiMode) setAiMode(false);
       const box = measureSidebar();
       state.askOpen = false;
       saveSettings();
@@ -5818,8 +5893,8 @@
   // ---------- 記住版面（兩組） ----------
   //
   // 進出瀏覽器全螢幕時視埠大小一變，面板全被夾到新邊界、尺寸也跟著變，每次都得
-  // 重新喬。這裡把「所有視窗的位置與大小＋精簡／分離／提問位置＋透明度、字級、
-  // 直接問」整組存起來：一般視窗一組、全螢幕一組（按「記錄」時依當下模式決定存
+  // 重新喬。這裡把「所有視窗的位置與大小＋精簡／分離／提問位置＋透明度、字級」
+  // 整組存起來：一般視窗一組、全螢幕一組（按「記錄」時依當下模式決定存
   // 哪一組），進出全螢幕時自動套用對應的那一組。
   //
   // 只存版面，不存開關（工作區開不開、整體隱藏）—— 那些是「現在要不要看」，不是
@@ -5831,7 +5906,6 @@
   const LAYOUT_FIELDS = [
     'panelPos', 'panelSize', 'miniPos', 'stackPos', 'stackWidth', 'splitRatio',
     'askOpen', 'askSide', 'askDetached', 'askPos', 'subCompact', 'uiAlpha', 'textSize', 'askTextSize',
-    'askDirect',
   ];
 
   function isFullscreenish() {
@@ -5870,11 +5944,6 @@
     if (typeof l.askDetached === 'boolean') state.askDetached = l.askDetached;
     if (has('askPos')) state.askPos = isBox(l.askPos) ? l.askPos : null;
     if (typeof l.subCompact === 'boolean') state.subCompact = l.subCompact;
-    if (typeof l.askDirect === 'boolean') {
-      state.askDirect = l.askDirect;
-      const box = document.getElementById('el-ask-direct');
-      if (box) box.checked = l.askDirect;
-    }
     if (typeof l.uiAlpha === 'number') state.uiAlpha = clamp(l.uiAlpha, ALPHA_MIN, 1);
     if (typeof l.textSize === 'number') state.textSize = clamp(Math.round(l.textSize), TEXT_SIZE_MIN, TEXT_SIZE_MAX);
     // 分開之前存的版面只有 textSize，那時它也管提問
@@ -6689,6 +6758,14 @@
     if (e.ctrlKey || e.altKey || e.metaKey) return;
     if (isTypingTarget(e.target)) return;
 
+    // Esc 只在 AI 互動模式裡攔：其他時候它是 YouTube（與瀏覽器全螢幕）的
+    if (e.key === 'Escape' && state.aiMode) {
+      setAiMode(false);
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
+
     const key = shortcutKey(e);
     if (!key) return;
     const step = e.shiftKey ? 0.5 : 0.1;
@@ -6765,6 +6842,8 @@
 
   function teardownPageState() {
     state.pick = null;
+    // 換影片就離開互動模式：新頁面的字幕還沒載，留在「點一下就送 API」的狀態不划算
+    if (state.aiMode) { state.aiMode = false; applyAiModeUI(); }
     // 換影片＝換背景，舊對話留著只會讓模型拿上一部片的上下文回答
     resetAsk();
     // 只清記憶體裡的；localStorage 那份是這部影片的資產，回來還要用
