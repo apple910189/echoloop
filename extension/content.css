@@ -667,8 +667,10 @@
   padding: 4px 0;
 }
 
-/* 「繼續跟隨」膠囊：使用者自己捲了字幕才浮出來（content.js 的 pauseFollow）。
-   貼在字幕那半的底部置中，半透明＋模糊底，像浮在字幕上的一顆小島，不佔版面。
+/* 「回到當前」膠囊：使用者自己捲了字幕才浮出來（content.js 的 pauseFollow）。
+   貼在字幕那半的底部置中，不佔版面。配色跟卡拉 OK 當下那個字（.el-w-now）同一組：
+   它指向的就是「正在念的那裡」。不加 backdrop-filter：v0.61.0 加了模糊底再疊 0.62
+   的深色，看起來是一塊實心，底下的字幕完全透不出來。
    藏起來時不能吃點擊：它壓在字幕最後一兩行上面 */
 .el-follow-pill {
   position: absolute;
@@ -679,13 +681,12 @@
   opacity: 0;
   pointer-events: none;
   padding: 5px 14px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  border: none;
   border-radius: 999px;
-  background: rgba(20, 20, 20, 0.62);
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+  background: rgba(62, 166, 255, 0.45);
+  box-shadow: 0 0 0 2px rgba(62, 166, 255, 0.45);
   color: #fff;
+  text-shadow: 0 0 3px rgba(0, 0, 0, 0.6);
   font: 600 12px/1.4 "Roboto", "Noto Sans TC", sans-serif;
   white-space: nowrap;
   cursor: pointer;
@@ -699,16 +700,7 @@
 }
 
 .el-follow-pill:hover {
-  background: rgba(40, 40, 40, 0.82);
-}
-
-#el-sidebar.el-ai-mode .el-follow-pill {
-  border-color: rgba(196, 181, 253, 0.5);
-  background: rgba(76, 29, 149, 0.55);
-}
-
-#el-sidebar.el-ai-mode .el-follow-pill:hover {
-  background: rgba(91, 33, 182, 0.75);
+  background: rgba(62, 166, 255, 0.62);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1810,7 +1802,7 @@
 #el-dock.el-ai-mode {
   border-color: rgba(167, 139, 250, 0.75);
   box-shadow: 0 0 0 1px rgba(167, 139, 250, 0.55), 0 0 22px rgba(139, 92, 246, 0.45);
-  animation: el-ai-glow 2.4s ease-in-out infinite;
+  animation: el-ai-glow 4.8s ease-in-out infinite;   /* 2.4s 太急，像在警告 */
 }
 
 /* 頂端那條流動的漸層：狀態「活著」的感覺，而且不佔任何版面 */

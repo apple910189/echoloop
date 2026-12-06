@@ -4150,7 +4150,7 @@
       if (rr.bottom <= lr.top) arrow = '↑ ';
       else if (rr.top >= lr.bottom) arrow = '↓ ';
     }
-    const text = `${arrow}繼續跟隨`;
+    const text = `${arrow}回到當前`;
     if (pill.textContent !== text) pill.textContent = text;
   }
 
