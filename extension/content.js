@@ -240,7 +240,7 @@
     trackIndex: -1,
     // 字幕與 AI 提問是同一個工作區的上下兩半（見 buildWorkspace），一起開一起關
     workOpen: false,
-    autoScroll: true,
+    followPaused: false,  // 使用者自己捲了字幕，暫停跟隨播放捲動（不存，見 pauseFollow）
     splitRatio: 0.5,      // 工作區裡字幕分到的高度（左右排時是寬度）比例，其餘給提問
     askOpen: true,        // 工作區裡的 AI 提問那半是否開著（關掉後字幕佔滿整塊）
     askSide: 'bottom',    // AI 提問在字幕的哪一側：bottom / top / left / right（桌面版）
@@ -282,7 +282,6 @@
       else if (typeof s.sidebarOpen === 'boolean' || typeof s.askOpen === 'boolean') {
         state.workOpen = Boolean(s.sidebarOpen || s.askOpen);
       }
-      if (typeof s.autoScroll === 'boolean') state.autoScroll = s.autoScroll;
       const split = typeof s.splitRatio === 'number' ? s.splitRatio : s.mobileSplit;
       if (typeof split === 'number') state.splitRatio = clamp(split, SPLIT_MIN, SPLIT_MAX);
       if (typeof s.mobileMore === 'boolean') state.mobileMore = s.mobileMore;
@@ -323,7 +322,6 @@
         speed: state.speed,
         seekSec: state.seekSec,
         workOpen: state.workOpen,
-        autoScroll: state.autoScroll,
         splitRatio: state.splitRatio,
         mobileMore: state.mobileMore,
         askOpen: state.askOpen,
@@ -3706,7 +3704,7 @@
     const list = document.getElementById('el-cue-list');
     let h = 2 * STACK_BORDER_PX;
     for (const c of sidebar.children) {
-      if (c === list || c.classList.contains('el-rz')) continue;
+      if (c === list || c.classList.contains('el-rz') || c.classList.contains('el-follow-pill')) continue;
       h += c.offsetHeight;   // 藏起來的是 0
     }
     if (list) {
@@ -3779,16 +3777,6 @@
       loadCues();
     });
 
-    const scrollLabel = el('label', 'el-scroll-label');
-    const scrollBox = el('input');
-    scrollBox.type = 'checkbox';
-    scrollBox.checked = state.autoScroll;
-    scrollBox.addEventListener('change', () => {
-      state.autoScroll = scrollBox.checked;
-      saveSettings();
-    });
-    scrollLabel.append(scrollBox, document.createTextNode('跟隨'));
-
     // 工作區只有這一顆關閉鈕（提問那半沒有）：關的是整塊，兩顆長得一樣卻做同一件事
     // 只會讓人以為其中一顆是「只關提問」
     const closeBtn = el('button', 'el-btn el-close-btn', '✕');
@@ -3808,7 +3796,7 @@
     compactBtn.addEventListener('click', () => setSubCompact(true));
     if (IS_MOBILE_YT) compactBtn.style.display = 'none';
 
-    header.append(title, trackSelect, scrollLabel, askOpenBtn, compactBtn, closeBtn);
+    header.append(title, trackSelect, askOpenBtn, compactBtn, closeBtn);
 
     // 精簡模式下標題列不見了，拖曳把手就是這一條細帶（平常藏起來）
     const compactGrip = el('div', 'el-compact-grip');
@@ -3862,8 +3850,23 @@
     list.addEventListener('mouseout', onCueListMouseOut);
     list.addEventListener('mouseleave', () => { cancelHover(); hideGloss(); });
     list.addEventListener('click', onCueListClickCapture, true);
+    // 使用者自己捲字幕＝想看別的地方，暫停跟隨（見 pauseFollow）。只聽「人」才會
+    // 發出的事件：scroll 事件分不出是人捲的還是 scrollIntoView 捲的
+    list.addEventListener('wheel', pauseFollow, { passive: true });
+    list.addEventListener('touchmove', pauseFollow, { passive: true });
+    list.addEventListener('pointerdown', (e) => {
+      // 捲軸不屬於任何一列，點／拖捲軸時 target 是清單本身，而且落在 clientWidth 外
+      if (e.target === list && e.offsetX >= list.clientWidth) pauseFollow();
+    });
+    list.addEventListener('scroll', () => { if (state.followPaused) updateFollowPill(); }, { passive: true });
 
-    sidebar.append(compactGrip, header, tools, segList, list);
+    const followPill = el('button', 'el-follow-pill');
+    followPill.id = 'el-follow-pill';
+    followPill.type = 'button';
+    followPill.title = '回到目前播放的字幕並繼續跟隨';
+    followPill.addEventListener('click', resumeFollow);
+
+    sidebar.append(compactGrip, header, tools, segList, list, followPill);
     const host = workHost();
     host.appendChild(sidebar);
     if (!IS_MOBILE_YT) {
@@ -4016,6 +4019,9 @@
         if (copyOnCueClick(e, row, cue)) return;   // 點在字上：只複製，不跳播
         const video = getVideo();
         if (!video) return;
+        // 點一句跳過去播＝「從這裡開始聽」，跟隨跟著恢復。這一句本來就在眼前，
+        // 不必再捲；不恢復的話，播下去字幕會一路跑出畫面
+        if (state.followPaused) { state.followPaused = false; updateFollowPill(); }
         video.currentTime = cue.start;
         video.play();
       });
@@ -4105,6 +4111,49 @@
     }
   }
 
+  // ---------- 跟隨（v0.61.0 起不再是勾選框） ----------
+  //
+  // 以前標題列有「跟隨」勾選框，要往回翻字幕就得先去取消勾、看完再勾回來 —— 多數人
+  // 不知道它在那，只覺得字幕一直被拉走。現在跟隨永遠是預設，使用者一捲（滾輪、觸控、
+  // 捲軸）就暫停，字幕下方浮出一顆半透明的膠囊鈕，點了回到目前那句並繼續跟隨。
+  // 狀態不存：重開頁面一定是跟隨中。
+  function pauseFollow() {
+    if (state.followPaused || !state.cues.length) return;
+    state.followPaused = true;
+    updateFollowPill();
+  }
+
+  function resumeFollow() {
+    state.followPaused = false;
+    updateFollowPill();
+    const listNode = document.getElementById('el-cue-list');
+    const row = listNode && listNode.querySelector('.el-cue.el-cue-active');
+    if (!row) return;
+    const tight = listNode.clientHeight < row.offsetHeight * 1.5;
+    row.scrollIntoView({ block: tight ? 'start' : 'center', behavior: 'smooth' });
+  }
+
+  // 膠囊上的箭頭指向目前播放那句在哪個方向；那句就在畫面上時不畫箭頭
+  function updateFollowPill() {
+    const pill = document.getElementById('el-follow-pill');
+    if (!pill) return;
+    const show = state.followPaused;
+    pill.classList.toggle('el-follow-show', show);
+    pill.tabIndex = show ? 0 : -1;
+    if (!show) return;
+    const listNode = document.getElementById('el-cue-list');
+    const row = listNode && listNode.querySelector('.el-cue.el-cue-active');
+    let arrow = '';
+    if (row) {
+      const lr = listNode.getBoundingClientRect();
+      const rr = row.getBoundingClientRect();
+      if (rr.bottom <= lr.top) arrow = '↑ ';
+      else if (rr.top >= lr.bottom) arrow = '↓ ';
+    }
+    const text = `${arrow}繼續跟隨`;
+    if (pill.textContent !== text) pill.textContent = text;
+  }
+
   // 當前播放位置對應的字幕句高亮 + 自動捲動
   function onTimeUpdate() {
     if (!state.workOpen || !state.cues.length) return;
@@ -4128,9 +4177,10 @@
           row.classList.add('el-cue-active');
           // 字幕欄被壓到只剩一兩行時置中會把句子切成上下各半，改成對齊句首
           const tight = listNode.clientHeight < row.offsetHeight * 1.5;
-          if (state.autoScroll) row.scrollIntoView({ block: tight ? 'start' : 'center', behavior: 'smooth' });
+          if (!state.followPaused) row.scrollIntoView({ block: tight ? 'start' : 'center', behavior: 'smooth' });
         }
       }
+      if (state.followPaused) updateFollowPill();
     }
     kickKaraoke();
   }
@@ -6843,6 +6893,8 @@
 
   function teardownPageState() {
     state.pick = null;
+    state.followPaused = false;
+    updateFollowPill();
     // 換影片就離開互動模式：新頁面的字幕還沒載，留在「點一下就送 API」的狀態不划算
     if (state.aiMode) { state.aiMode = false; applyAiModeUI(); }
     // 換影片＝換背景，舊對話留著只會讓模型拿上一部片的上下文回答

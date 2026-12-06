@@ -667,6 +667,54 @@
   padding: 4px 0;
 }
 
+/* 「繼續跟隨」膠囊：使用者自己捲了字幕才浮出來（content.js 的 pauseFollow）。
+   貼在字幕那半的底部置中，半透明＋模糊底，像浮在字幕上的一顆小島，不佔版面。
+   藏起來時不能吃點擊：它壓在字幕最後一兩行上面 */
+.el-follow-pill {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  z-index: 4;
+  transform: translate(-50%, 8px) scale(0.92);
+  opacity: 0;
+  pointer-events: none;
+  padding: 5px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+  background: rgba(20, 20, 20, 0.62);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+  color: #fff;
+  font: 600 12px/1.4 "Roboto", "Noto Sans TC", sans-serif;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: opacity 0.18s ease, transform 0.22s cubic-bezier(0.2, 0.9, 0.3, 1.2), background 0.15s;
+}
+
+.el-follow-pill.el-follow-show {
+  opacity: 1;
+  transform: translate(-50%, 0) scale(1);
+  pointer-events: auto;
+}
+
+.el-follow-pill:hover {
+  background: rgba(40, 40, 40, 0.82);
+}
+
+#el-sidebar.el-ai-mode .el-follow-pill {
+  border-color: rgba(196, 181, 253, 0.5);
+  background: rgba(76, 29, 149, 0.55);
+}
+
+#el-sidebar.el-ai-mode .el-follow-pill:hover {
+  background: rgba(91, 33, 182, 0.75);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .el-follow-pill { transition: opacity 0.18s ease; }
+}
+
 .el-cue {
   display: flex;
   flex-wrap: wrap;          /* 譯文另起一整列 */
