@@ -142,7 +142,7 @@ def main():
             select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace
             where n.nspname='public' and c.relkind='r'
         """)
-        check("表的數量", n_tables, 8)
+        check("表的數量", n_tables, 9)
 
         pg.sql(f"insert into auth.users (id, email) values "
                f"('{A}', 'a@example.com'), ('{B}', 'b@example.com')")
