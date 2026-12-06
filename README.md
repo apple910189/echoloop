@@ -62,6 +62,7 @@ Chrome MV3 extension，位於 `extension/`，content script 以 MAIN world 注�
 9. ✅ 帳號與雲端紀錄：提問留得住、可回頭翻，花費一筆一筆記（見下方「帳號與雲端紀錄」）
 10. ✅ 紀錄儀表板：`python3 tools/dashboard.py`，搜尋歷史與花費明細（見下方「紀錄儀表板」）
 11. ✅ 自帶金鑰（BYOK）：用戶在設定頁貼上自己的 Anthropic 金鑰（見下方「自帶金鑰」）
+12. ✅ 刪除資料：刪單場提問、刪除全部資料、刪除帳號（見下方「刪除資料」）
 
 ### 帳號與雲端紀錄（2026-08-03，v0.22.0）
 
@@ -225,8 +226,7 @@ service worker 碰不到。**讀路徑一行都沒動**：查詞、翻譯、開�
 只有 `exportGlossCache` 沒把它寫進檔案 —— 匯出的人以為備份完整了，其實翻譯的錢
 沒被保住。
 
-**還沒做：** 開放註冊（Phase 4 的另一半）。刪除紀錄的功能也還沒做。BYOK 已完成，
-見下一節。
+**還沒做：** 開放註冊（Phase 4 的另一半）。BYOK 與刪除已完成，見下兩節。
 
 ### 自帶金鑰（BYOK，2026-12-06）
 
@@ -265,6 +265,51 @@ service worker 碰不到。**讀路徑一行都沒動**：查詞、翻譯、開�
 
 上架用的 zip 由 `tools/pack_extension.py` 產生，它會拒絕把 `data/dev-key.json`
 包進去（見「版本與分支規範 → 打包上架」）。
+
+### 刪除資料（2026-12-06）
+
+三個層級，入口各不相同：
+
+| 動作 | 在哪裡 | 刪什麼 |
+|---|---|---|
+| 刪一場提問 | 儀表板，展開那一場之後的「刪除這場對話」 | `ask_sessions` 那一列，`ask_messages` 由 cascade 帶走 |
+| 刪除所有資料（保留帳號） | 設定頁 → 刪除資料 | 雲端九張表 + 這台裝置的擴充功能儲存 + YouTube 分頁的 localStorage |
+| 刪除帳號 | 設定頁 → 刪除資料（登入時才出現） | `delete_my_account()`：刪 `auth.users` 那一列，九張表由 cascade 帶走；本地同上，並登出 |
+
+**套用：刪帳號要重跑一次 `supabase/schema.sql`**（新增了 `delete_my_account`）。沒跑的話
+設定頁會明講「雲端還沒有 delete_my_account」，本地什麼都不動。
+
+**最大的風險是刪完又長回來。** 三條路會把剛刪的東西送回雲端：佇列裡還沒送的、刪除當下
+正在飛的那次沖佇列（它在開始時拍了快照）、刪除途中新排進來的。所以 `wipeAll` 的順序是：
+舉起 `wiping` 旗標（`syncEnqueue` 直接丟、`doFlush` 直接返回、「整份上傳／從雲端還原」
+回 `wiping`）→ **等**正在飛的那次落地 → 清空佇列 → 刪雲端 → 刪本地。
+
+**雲端刪失敗就停下、不動本地。** DELETE 是冪等的，重按一次從頭再來；反過來先清本地的話，
+雲端失敗時用戶手上只剩一份「以為刪了其實還在」的雲端資料，而且連自己有什麼都看不到。
+
+**YouTube 分頁的 localStorage service worker 碰不到。** 刪除時只在 `chrome.storage.local`
+寫下 `wipeEpoch`；`bridge.js` 即時轉告開著的分頁，沒開的則在下次載入、探測橋接時比對
+（`echoloop-wipe-seen`）。**比對一定在宣告橋接可用之前做**：`hasCloud()` 一成立，頁面上
+那份刪除前的設定就可能被推上去。清完之後到重新整理之前，這一頁記憶體裡還有舊的設定與
+詞義，所以 `pageWiped` 期間存設定、記用量、寫快取、排同步一律不做（查字照常能用）。
+
+**只有擴充功能自己的頁面能刪。** `wipeAll` / `deleteAccount` 看 `sender.url`，YouTube 頁面
+經 bridge 送來的一律回 `forbidden` —— 否則任何一段頁面腳本都能把用戶的資料整個抹掉。
+儀表板直接帶用戶的 JWT 打 PostgREST，靠 RLS 限在自己的資料。
+
+**刻意沒做 / 做不到的：**
+
+- **其他裝置的本地快取不會被刪。** 沒有墓碑機制，那台按「整份上傳」會把它送回雲端。
+  設定頁的確認框寫明了這一點
+- **刪單場提問不會刪它的回答快取**（`ask_answers`）。快取以請求內容的雜湊為鍵，對不回是
+  哪一場；要連它一起清，用「刪除所有資料」。儀表板的確認框寫明了
+- **沒有「刪除某部影片」**。那需要同時處理六張表與本地的三種快取鍵，等真的有人需要再做
+- **iOS 不在範圍內**：它沒有登入、不上雲，資料只在那支手機（刪 app 即刪光）
+- **API 金鑰兩種刪除都保留**：它是這台裝置的設定，不是用戶的紀錄
+
+測試：`node tools/test_delete.js`（background 的流程與三條「長回來」的路）、
+`node tools/test_wipe_page.js`（頁面側的清理與清完後不寫）、`python3 tools/test_rls.py`
+（`delete_my_account` 只刪得到自己、cascade 九張表一列不剩、未登入不能呼叫）。
 
 ### 紀錄儀表板（2026-08-03，v0.25.0）
 
@@ -1597,6 +1642,7 @@ content.js 只有一份，內部以 `IS_MOBILE_YT`（`location.hostname === 'm.y
 | `echoloop-loops` | 各影片的選段循環（起訖秒數、字幕文字） | 永久 | ✅ `loops` |
 | `echoloop-gloss-usage` | 今日次數、token、金額（依 UTC 日期歸零）與累計金額 | 今日欄位每天歸零 | ❌（但每次呼叫另記一筆 `usage_events`） |
 | `echoloop-cloud-seeded`、`echoloop-gloss-migrated` | 一次性旗標 | 永久 | — |
+| `echoloop-wipe-seen` | 這一頁上次清理對應的刪除時間（見「刪除資料」） | 永久 | — |
 
 `echoloop-gloss-ready` / `-req` / `-res` 是 postMessage 的頻道名稱，不是儲存。
 
@@ -1611,7 +1657,9 @@ content.js 只有一份，內部以 `IS_MOBILE_YT`（`location.hostname === 'm.y
 | `syncQueue` | 還沒送上雲的寫入，上限 2000 筆 | 送出即刪 | — |
 | `lastSyncError` | 最近一次被丟棄的批次，設定頁顯示 | 按「知道了」即刪 | — |
 | `sbSession` | Supabase 的 access / refresh token、email | 登出即刪 | — |
-| `userApiKey` | 用戶自己的 Anthropic 金鑰（BYOK） | 在設定頁按「清除」即刪 | **永不上雲** |
+| `userApiKey` | 用戶自己的 Anthropic 金鑰（BYOK） | 在設定頁按「清除」即刪；刪除資料／帳號時保留 | **永不上雲** |
+| `wipeEpoch` | 上一次「刪除所有資料／帳號」的時間，給 YouTube 分頁比對 | 永久 | — |
+| `pulledState` | 「從雲端還原」拉回來、等 YouTube 分頁合併的設定與選段 | 合併後覆寫 | — |
 
 **IndexedDB `echoloop`（store `gloss`）**：舊版詞義快取。有擴充功能時會搬進
 `chrome.storage.local`；只有沒有擴充功能空間的環境（iOS）還在用。
@@ -1671,21 +1719,20 @@ content.js 只有一份，內部以 `IS_MOBILE_YT`（`location.hostname === 'm.y
 
 | 資料 | 用戶能匯出嗎 | 用戶能刪除嗎 |
 |---|---|---|
-| 詞義、翻譯、提問回答快取 | ✅ 面板「詞庫 匯出」（只限本地，只限擴充功能） | 只能「清除譯文」（單片、單軌、只清本地） |
-| 設定、選段 | ❌ | 選段能刪，**但只刪本地**：雲端那份還在，換新機器會拿回刪除前的版本（`saveSegLoops` 的註解說明了為什麼不做墓碑） |
-| 提問紀錄（`ask_sessions` / `ask_messages`） | ❌（儀表板只能看） | ❌ |
-| 用量紀錄 | ❌ | ❌ |
-| 帳號本身 | — | ❌（目前只能由管理者在 Supabase 後台刪，`on delete cascade` 會連帶清掉所有表） |
+| 詞義、翻譯、提問回答快取 | ✅ 面板「詞庫 匯出」（只限本地，只限擴充功能） | 單片單軌的譯文：「清除譯文」（只清本地）；全部：設定頁「刪除所有資料」 |
+| 設定、選段 | ❌ | 單一選段只刪本地（雲端那份還在，`saveSegLoops` 的註解說明了為什麼不做墓碑）；全部：「刪除所有資料」 |
+| 提問紀錄（`ask_sessions` / `ask_messages`） | ❌（儀表板只能看） | ✅ 儀表板逐場刪；全部：「刪除所有資料」 |
+| 用量紀錄 | ❌ | 全部：「刪除所有資料」 |
+| 帳號本身 | — | ✅ 設定頁「刪除帳號」（`delete_my_account`，cascade 清掉所有表） |
 
-整個程式碼裡**沒有任何一條對 Supabase 發 DELETE 的路徑**。
+細節與做不到的部分見「刪除資料」一節。
 
 ### 上架前的缺口（依嚴重程度排列）
 
 1. ~~**BYOK**~~：已完成（見「自帶金鑰」），上架用的 zip 由 `pack_extension.py` 產生、
    不含 `dev-key.json`。**iOS 那份還沒有對應的把關**：`ios/EchoLoop/dev-key.json`
    存在時會被 xcodegen 收進 app，上架 App Store 前要處理
-2. **刪除**：用戶能刪除單筆提問紀錄、整部影片的資料，以及整個帳號（連帶清空雲端
-   所有表與本地所有鍵）
+2. ~~**刪除**~~：已完成（見「刪除資料」）。沒做的：刪除某部影片、其他裝置的本地快取
 3. **整包匯出**：一個檔涵蓋上面所有表，而不只是詞庫
 4. **搬離 youtube.com 的 `localStorage`**：YouTube 自己的頁面腳本和它同源，讀得到
    設定、選段與用量；清網站資料也會一起消失。桌面版搬到 `chrome.storage.local`，

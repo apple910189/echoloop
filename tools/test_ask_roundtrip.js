@@ -191,6 +191,7 @@ function makeStack() {
   // content.js 那側：只切出要測的那幾段，其餘相依物件注入
   let n = 0;
   const env = {
+    pageWiped: false,   // content.js 的「刪除全部之後不寫」旗標（見 wipePageData）
     // bridgeStore 就是「這座橋帶不帶儲存層」。擴充功能帶（雲端同步住在
     // service worker 裡），iOS 的原生橋不帶 —— 這支測的是擴充功能那條路。
     glossState: { hasBridge: true, bridgeStore: true },

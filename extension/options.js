@@ -40,6 +40,7 @@
 
     const conf = await sb.loadConfig();
     if (!conf) {
+      renderDanger(null);
       show('unconfigured', true);
       show('signin', false);
       show('account', false);
@@ -47,6 +48,7 @@
     }
 
     const state = await sb.authState();
+    renderDanger(state);
     show('unconfigured', false);
     show('signin', !state.signedIn);
     show('account', state.signedIn);
@@ -188,6 +190,87 @@
     }
     say('key-msg', '已從這台裝置清除。', 'ok');
     await renderKey();
+  });
+
+  // ---------- 刪除 ----------
+  //
+  // 真正的工作在 background.js 的 wipeAll / deleteAccount（那兩條只收擴充功能自己
+  // 頁面送來的訊息）。這裡只管確認：打字確認、講清楚會刪什麼、把結果原樣說出來。
+  let signedInEmail = '';
+
+  function renderDanger(state) {
+    const signedIn = Boolean(state && state.signedIn);
+    signedInEmail = signedIn ? ((state.user && state.user.email) || '') : '';
+    show('delacct-open', signedIn);
+    if (!signedIn) show('delacct-confirm', false);
+    $('delacct-email').textContent = signedInEmail;
+    $('wipe-cloud-line').textContent = signedIn
+      ? '雲端：提問紀錄、詞義、譯文、提問回答、選段、設定、用量紀錄'
+      : '雲端：你沒有登入，雲端上的資料不會被刪。要一起刪掉的話，先登入再按一次';
+  }
+
+  function openConfirm(which) {
+    show('wipe-confirm', which === 'wipe');
+    show('delacct-confirm', which === 'delacct');
+    say('danger-msg', '', '');
+    $('wipe-text').value = '';
+    $('delacct-text').value = '';
+    $('wipe-go').disabled = true;
+    $('delacct-go').disabled = true;
+    if (which) $(which === 'wipe' ? 'wipe-text' : 'delacct-text').focus();
+  }
+
+  $('wipe-open').addEventListener('click', () => openConfirm('wipe'));
+  $('delacct-open').addEventListener('click', () => openConfirm('delacct'));
+  $('wipe-cancel').addEventListener('click', () => openConfirm(null));
+  $('delacct-cancel').addEventListener('click', () => openConfirm(null));
+  $('wipe-text').addEventListener('input', () => {
+    $('wipe-go').disabled = $('wipe-text').value.trim() !== '刪除';
+  });
+  $('delacct-text').addEventListener('input', () => {
+    // email 不分大小寫；空的 email（讀不到）永遠對不上，等於這顆按不下去
+    const typed = $('delacct-text').value.trim().toLowerCase();
+    $('delacct-go').disabled = !signedInEmail || typed !== signedInEmail.toLowerCase();
+  });
+
+  async function runDelete(type, btn) {
+    btn.disabled = true;
+    say('danger-msg', '刪除中…（不要關掉這一頁）');
+    let res = null;
+    try {
+      res = await chrome.runtime.sendMessage({ type });
+    } catch (e) {
+      res = { ok: false, error: String(e && e.message || e) };
+    }
+    return res;
+  }
+
+  $('wipe-go').addEventListener('click', async () => {
+    const res = await runDelete('wipeAll', $('wipe-go'));
+    if (res && res.ok) {
+      openConfirm(null);
+      say('danger-msg', (res.cloud === 'deleted' ? '雲端與這台裝置的資料都已刪除。'
+        : '這台裝置的資料已刪除（沒有登入，雲端沒有動）。')
+        + '開著的 YouTube 分頁要重新整理後才會再開始記錄。', 'ok');
+    } else {
+      // 雲端沒刪乾淨時，本地刻意沒動 —— 重按一次會從頭再來
+      $('wipe-go').disabled = false;
+      say('danger-msg', '刪除失敗：' + ((res && (res.error || res.code)) || '未知原因')
+        + '\n這台裝置的資料還沒動。網路恢復後再按一次即可，重複刪除是安全的。', 'err');
+    }
+    await render();
+  });
+
+  $('delacct-go').addEventListener('click', async () => {
+    const res = await runDelete('deleteAccount', $('delacct-go'));
+    if (res && res.ok) {
+      openConfirm(null);
+      say('danger-msg', '帳號與所有資料都已刪除，並已登出。', 'ok');
+    } else {
+      $('delacct-go').disabled = false;
+      say('danger-msg', '刪除帳號失敗：' + ((res && (res.error || res.code)) || '未知原因'), 'err');
+    }
+    await render();
   });
 
   $('syncerr-clear').addEventListener('click', async () => {

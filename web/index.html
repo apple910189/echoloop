@@ -145,6 +145,9 @@ details.tableview summary { color: var(--muted); font-size: 12px; cursor: pointe
 .sess-vid { flex: none; max-width: 28%; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sess-cost { flex: none; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .sess-body { padding: 0 12px 12px; display: flex; flex-direction: column; gap: 8px; }
+.sess-del { align-self: flex-end; font-size: 12px; padding: 3px 10px; border: 1px solid var(--line);
+  border-radius: 6px; background: transparent; color: var(--muted); }
+.sess-del:hover { color: #c00; border-color: #c00; }
 .msg { padding: 9px 12px; border-radius: 9px; font-size: 13px; white-space: pre-wrap; }
 .msg.user { background: color-mix(in srgb, var(--series-1) 16%, var(--surface-1)); align-self: flex-end; max-width: 82%; }
 .msg.assistant { background: var(--plane); border: 1px solid var(--border); }
@@ -396,16 +399,19 @@ form.login input { width: 100%; margin-bottom: 12px; }
     saveSession(s);
   }
 
-  async function sb(path) {
+  async function sb(path, method) {
     if (!session) throw new Error('signedout');
     if ((session.expires_at || 0) - 60 <= nowS()) {
       if (!await refresh()) throw new Error('signedout');
     }
     const go = () => fetch(`${CONF.url}/rest/v1/${path}`, {
+      method: method || 'GET',
       headers: {
         apikey: CONF.anonKey,
         Authorization: `Bearer ${session.access_token}`,
         Accept: 'application/json',
+        // DELETE 回 204 沒有 body；要它回刪掉的那幾列，才知道是不是真的刪到了
+        ...(method === 'DELETE' ? { Prefer: 'return=representation' } : {}),
       },
     });
     let res = await go();
@@ -723,10 +729,39 @@ form.login input { width: 100%; margin-bottom: 12px; }
           node.append(highlight(m.text || '', needle));
           body.append(node);
         }
+        // 刪除只放在展開之後：收合的清單上一排刪除鈕，捲動時誤點的機會太大
+        const del = el('button', 'sess-del', '刪除這場對話');
+        del.addEventListener('click', () => deleteSession(s, msgs.length));
+        body.append(del);
         card.append(body);
       }
       box.append(card);
     }
+  }
+
+  // 刪一場提問。ask_messages 是 on delete cascade，刪 ask_sessions 那一列就一起帶走。
+  // 回答快取（ask_answers）以請求內容的雜湊為鍵，對不回是哪一場，所以不在這裡刪 ——
+  // 要連它一起清，用擴充功能設定頁的「刪除我所有的資料」。確認框把這件事講出來。
+  async function deleteSession(s, n) {
+    const what = (s.ctx_text || '（沒有框選內容）').slice(0, 60);
+    if (!confirm(`刪除這場對話與它的 ${n} 則訊息？無法復原。\n\n「${what}」\n\n`
+      + '（同一個問題的回答快取不會刪；要全部清掉，用擴充功能設定頁的「刪除我所有的資料」）')) return;
+    let rows;
+    try {
+      rows = await sb(`ask_sessions?id=eq.${encodeURIComponent(s.id)}`, 'DELETE');
+    } catch (e) {
+      alert('刪除失敗：' + (e && e.message || e));
+      return;
+    }
+    if (!Array.isArray(rows) || rows.length !== 1) {
+      alert('伺服器說沒有刪到任何一列（可能已經被刪掉了）。重新載入看看。');
+    }
+    data.sessions = data.sessions.filter(x => x.id !== s.id);
+    // 摘要的訊息總數與「匯出」都讀 data.messages，不能只拿掉 byId 那份
+    data.messages = data.messages.filter(m => m.session_id !== s.id);
+    data.byId.delete(s.id);
+    openSessions.delete(s.id);
+    renderAll();
   }
 
   function renderVideoFilter() {

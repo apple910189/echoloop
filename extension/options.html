@@ -72,6 +72,15 @@
     }
     .hidden { display: none; }
     .note { color: var(--muted); font-size: 13px; margin: 12px 0 0; }
+    section.danger { border-color: var(--err); }
+    button.danger { background: var(--err); border-color: var(--err); color: #fff; }
+    input[type=text] {
+      width: 100%; padding: 8px 10px; margin: 6px 0 10px;
+      border: 1px solid var(--line); border-radius: 6px;
+      background: var(--field); color: var(--fg); font-size: 14px;
+    }
+    .confirm { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--line); }
+    ul.what { margin: 6px 0 0; padding-left: 20px; color: var(--muted); font-size: 13px; }
   </style>
 </head>
 <body>
@@ -149,18 +158,66 @@
       <button id="pull">從雲端還原</button>
     </div>
     <p class="note">
-      <b>整份上傳</b>：把這台裝置**現有的**詞庫與譯文全部推上雲端。平常的同步只送
+      <b>整份上傳</b>：把這台裝置<b>現有的</b>詞庫與譯文全部推上雲端。平常的同步只送
       新查到的東西，所以接上雲端之前累積的那些不會自己上去 —— 第一次接上時按一下。
       重複按是安全的（雲端已有的不會變成第二筆）。
     </p>
     <p class="note">
-      <b>從雲端還原</b>：只補**本地完全沒有**的那些影片（新裝置、或被本地上限汰換掉的）。
+      <b>從雲端還原</b>：只補<b>本地完全沒有</b>的那些影片（新裝置、或被本地上限汰換掉的）。
       已經有資料的影片一律不動 —— 否則你手動清掉的譯文會被救回來。
     </p>
     <div class="msg" id="account-msg"></div>
     <p class="note">
       登出只影響這台裝置，雲端的紀錄不會刪除。未登入時外掛照常運作，只是不留紀錄。
     </p>
+  </section>
+
+  <!-- 刪除。兩種都要打字確認：按鈕點錯一下就把付過錢的詞庫與所有紀錄抹掉，
+       而且雲端那份救不回來。確認框寫明「會刪什麼、不會刪什麼」—— 只說「確定嗎」
+       等於沒問。 -->
+  <section id="danger" class="danger">
+    <h2>刪除資料</h2>
+    <div class="row">
+      <button id="wipe-open">刪除我所有的資料…</button>
+      <button id="delacct-open" class="hidden">刪除帳號…</button>
+    </div>
+
+    <div id="wipe-confirm" class="confirm hidden">
+      <b>刪除所有資料，保留帳號</b>
+      <ul class="what">
+        <li id="wipe-cloud-line">雲端：提問紀錄、詞義、譯文、提問回答、選段、設定、用量紀錄</li>
+        <li>這台裝置：詞庫與譯文快取、待同步的項目；YouTube 分頁裡的設定、選段與用量</li>
+        <li>保留：登入狀態、你的 API 金鑰</li>
+      </ul>
+      <p class="note">
+        付過錢查到的詞義與譯文也會一起刪掉，之後再查要重付一次。
+        <b>其他裝置</b>上的本地快取不會被刪：在那台按「整份上傳」會把它送回雲端。
+      </p>
+      <label for="wipe-text">輸入「刪除」以確認</label>
+      <input type="text" id="wipe-text" autocomplete="off">
+      <div class="row">
+        <button id="wipe-go" class="danger" disabled>永久刪除所有資料</button>
+        <button id="wipe-cancel">取消</button>
+      </div>
+    </div>
+
+    <div id="delacct-confirm" class="confirm hidden">
+      <b>刪除帳號</b>
+      <ul class="what">
+        <li>帳號本身，以及雲端上屬於它的所有資料</li>
+        <li>這台裝置上的所有 EchoLoop 資料，並登出</li>
+        <li>保留：你的 API 金鑰（它是這台裝置的設定，不是帳號的一部分）</li>
+      </ul>
+      <p class="note">無法復原。同一個 email 之後要重新建立帳號。</p>
+      <label for="delacct-text">輸入你的 email（<span id="delacct-email"></span>）以確認</label>
+      <input type="text" id="delacct-text" autocomplete="off" spellcheck="false">
+      <div class="row">
+        <button id="delacct-go" class="danger" disabled>永久刪除帳號</button>
+        <button id="delacct-cancel">取消</button>
+      </div>
+    </div>
+
+    <div class="msg" id="danger-msg"></div>
   </section>
 
   <!-- 被伺服器拒絕而丟棄的資料。只寫 console 的話沒人會看到，而症狀

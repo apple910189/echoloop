@@ -67,6 +67,10 @@ def check(label, got, want):
         failures.append(label)
 
 
+def anon_sql(text):
+    return "set role anon; set request.jwt.claim.sub = '';" + text
+
+
 def free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -142,7 +146,7 @@ def main():
             select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace
             where n.nspname='public' and c.relkind='r'
         """)
-        check("表的數量", n_tables, 8)
+        check("表的數量", n_tables, 9)
 
         pg.sql(f"insert into auth.users (id, email) values "
                f"('{A}', 'a@example.com'), ('{B}', 'b@example.com')")
@@ -209,9 +213,61 @@ def main():
               pg.sql(as_a + "select sum(cost_usd) from usage_events"), "0.008100")
         check("重送後 usage 筆數", pg.sql(as_a + "select count(*) from usage_events"), 1)
 
+        # ---- 刪除 ----
+        #
+        # 刪除是用戶的權利，也是最不能出錯的操作：刪不乾淨是隱私問題，刪到別人的
+        # 是災難。B 先寫一份完整的資料，再各種刪。
+        print("\n刪除自己的資料")
+        pg.sql(as_b + f"""
+            insert into ask_sessions (id, user_id, video_id, ctx_text)
+              values ('bbbbbbbb-0000-0000-0000-000000000010', '{B}', 'vidB', 'B 圈的字幕');
+            insert into ask_messages (client_id, session_id, user_id, role, text)
+              values ('bbbbbbbb-0000-0000-0000-000000000011',
+                      'bbbbbbbb-0000-0000-0000-000000000010', '{B}', 'user', 'B 的問題');
+            insert into usage_events (client_id, user_id, feature, model, cost_usd)
+              values ('bbbbbbbb-0000-0000-0000-000000000012', '{B}', 'ask', 'claude-sonnet-5', 0.01);
+            insert into gloss_global (user_id, word, gloss) values ('{B}', 'bank', '銀行');
+            insert into gloss_video (user_id, video_id, lang, word, gloss)
+              values ('{B}', 'vidB', 'en', 'run', '經營');
+            insert into translations (user_id, video_id, lang, sent_hash, text)
+              values ('{B}', 'vidB', 'en', '1.x.y', 'B 的譯文');
+            insert into ask_answers (user_id, video_id, lang, req_hash, answer)
+              values ('{B}', 'vidB', 'en', '1.q.r', 'B 的回答');
+            insert into loops (user_id, video_id, client_id, start_s, end_s)
+              values ('{B}', 'vidB', '1', 1.0, 2.0);
+            insert into settings (user_id, data) values ('{B}', '{{"speed": 1.5}}');
+        """)
+        pg.sql(as_b + f"delete from ask_sessions where id = 'bbbbbbbb-0000-0000-0000-000000000010'")
+        check("刪一場提問，它的訊息跟著消失（cascade）",
+              pg.sql(as_b + "select count(*) from ask_messages"), 0)
+
+        print("\n刪除帳號（delete_my_account）")
+        rc = pg.psql("-c", anon_sql(f"select public.delete_my_account()"), check_rc=False)
+        check("未登入不能呼叫", "擋下" if rc.returncode != 0 else "執行了", "擋下")
+        check("B 呼叫後回報刪掉 1 個帳號", pg.sql(as_b + "select public.delete_my_account()"), 1)
+        check("B 的帳號沒了", pg.sql(f"select count(*) from auth.users where id = '{B}'"), 0)
+        left = pg.sql(f"""
+            select string_agg(t, ' ') from (
+              select 'ask_sessions' t from ask_sessions where user_id = '{B}'
+              union all select 'usage_events' from usage_events where user_id = '{B}'
+              union all select 'gloss_global' from gloss_global where user_id = '{B}'
+              union all select 'gloss_video' from gloss_video where user_id = '{B}'
+              union all select 'translations' from translations where user_id = '{B}'
+              union all select 'ask_answers' from ask_answers where user_id = '{B}'
+              union all select 'loops' from loops where user_id = '{B}'
+              union all select 'settings' from settings where user_id = '{B}'
+            ) x
+        """)
+        check("B 在九張表裡一列都不剩", left or "（無）", "（無）")
+        check("A 的帳號還在", pg.sql(f"select count(*) from auth.users where id = '{A}'"), 1)
+        check("A 的 session 還在", pg.sql(as_a + "select count(*) from ask_sessions"), 1)
+        check("A 的譯文還在", pg.sql(as_a + "select count(*) from translations"), 1)
+        check("已刪掉的 B 再呼叫一次是 0（不會出錯）",
+              pg.sql(as_b + "select public.delete_my_account()"), 0)
+
         # ---- 未登入什麼都看不到 ----
         print("\n未登入（anon）")
-        anon = "set role anon; set request.jwt.claim.sub = '';"
+        anon = anon_sql("")
         check("anon 讀 ask_sessions", pg.sql(anon + "select count(*) from ask_sessions"), 0)
 
     finally:
