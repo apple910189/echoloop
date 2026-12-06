@@ -81,6 +81,7 @@ const HARNESS = `
   function miniAnchor() { return { left: 0, top: 0 }; }
   function alignPanelToMini() {}
   function lockHoverUntilAway() {}
+  let lastToggleHow = null;
 `;
 
 const api = new Function(`
@@ -89,7 +90,7 @@ const api = new Function(`
   ${slice('function togglePanel(show)', '  // 不管是「整體隱藏」')}
   ${slice('function toggleWorkspace(open)', '  // 當前播放位置對應的字幕句高亮')}
   ${slice('function setAskOpen(open)', '  function setAskSide(')}
-  ${slice('function collapsePanel(collapse)', '  // 各面板「該不該看得見」')}
+  ${slice('function collapsePanel(collapse, how)', '  // 各面板「該不該看得見」')}
   return { state, nodes, calls, togglePanel, toggleWorkspace, setAskOpen, collapsePanel, applyPanelVisibility };
 `)();
 

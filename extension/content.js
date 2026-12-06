@@ -258,6 +258,7 @@
     panelCollapsed: false,// 標題列眼睛鈕的收合：面板縮成一顆 EL 圓鈕
     hoverToggle: true,    // 游標碰到眼睛鈕／EL 圓鈕就開合（桌面版，⚙ 裡可關）
     dblToggle: true,      // 點兩下網頁空白處開合（桌面版，⚙ 裡可關；見 isBlankSpot）
+    clickCollapsed: false,// 是「點」眼睛鈕收起來的：只認點 EL 圓鈕展開，碰到與點兩下都不開
     panelPos: null,       // {left, top}，null 表示用預設右下角
     panelSize: null,      // 拉過角之後的 {width, height}，null 表示內容撐開的自動大小
     miniPos: null,        // EL 圓鈕的位置（收合當下眼睛鈕所在的位置）
@@ -303,6 +304,7 @@
       if (typeof s.panelCollapsed === 'boolean') state.panelCollapsed = s.panelCollapsed;
       if (typeof s.hoverToggle === 'boolean') state.hoverToggle = s.hoverToggle;
       if (typeof s.dblToggle === 'boolean') state.dblToggle = s.dblToggle;
+      if (typeof s.clickCollapsed === 'boolean') state.clickCollapsed = s.clickCollapsed;
       if (typeof s.glossEnabled === 'boolean') state.glossEnabled = s.glossEnabled;
       if (typeof s.glossDailyCap === 'number') state.glossDailyCap = clamp(s.glossDailyCap, 0, 10000);
       // 白名單過濾：舊設定可能存著已經下架的模型名，那會讓每次提問都 404
@@ -342,6 +344,7 @@
         panelCollapsed: state.panelCollapsed,
         hoverToggle: state.hoverToggle,
         dblToggle: state.dblToggle,
+        clickCollapsed: state.clickCollapsed,
         panelPos: state.panelPos,
         panelSize: state.panelSize,
         miniPos: state.miniPos,
@@ -5589,8 +5592,13 @@
     const hideBtn = el('button', 'el-btn el-close-btn el-hide-btn');
     hideBtn.appendChild(eyeOffIcon());
     hideBtn.title = IS_MOBILE_YT ? '收合面板（點右下角浮球展開）' : '收合面板（縮成一顆 EL 圓鈕；也可點兩下網頁空白處開合，見 ⚙）';
-    hideBtn.addEventListener('click', () => collapsePanel(true));
-    hoverToggle(hideBtn, () => collapsePanel(true));
+    hideBtn.addEventListener('click', () => {
+      // 游標碰到圓鈕剛展開、還沒移開就按下去：這一下是要點那顆圓鈕的，面板已經
+      // 照意思展開了，不能被當成「點眼睛鈕」又收回去
+      if (justHoverToggled()) return;
+      collapsePanel(true, 'click');
+    });
+    hoverToggle(hideBtn, () => collapsePanel(true, 'hover'));
     const btns = el('div', 'el-panel-btns');
     if (IS_MOBILE_YT) {
       // 手機版把「字幕／AI」從獨立一列搬到標題列。dock 的高度是跟影片搶來的，
@@ -6706,10 +6714,14 @@
   // 面板與圓鈕是同一個東西的兩種樣子，位置必須是同一個點（＝那顆眼睛鈕的中心）：
   // 收起來時圓鈕接手面板算出來的點，展開時面板反過來對齊圓鈕現在的點。
   // 少了任何一個方向，搬過之後就會各跑各的。
-  function collapsePanel(collapse) {
+  // how：'click'（點眼睛鈕／圓鈕）、'hover'、'dbl'（點兩下空白處），其餘（快捷鍵等）不填。
+  // 點眼睛鈕收起來的，代表使用者明確要它讓開，只認點圓鈕展開（見 clickCollapsed）。
+  function collapsePanel(collapse, how) {
     const panel = document.getElementById('el-panel');
     if (!panel) return;
     const next = collapse != null ? collapse : !state.panelCollapsed;
+    state.clickCollapsed = next && how === 'click';
+    lastToggleHow = how;
     // 收起來之前先量一次：面板要看得到才量得到眼睛鈕在哪
     if (next && !state.panelCollapsed && panel.style.display !== 'none') {
       state.miniPos = miniAnchor(panel);
@@ -6791,6 +6803,13 @@
   // 按下去就取消，圓鈕按住拖走時不會先展開。
   const HOVER_DWELL = 120;
   let hoverLocked = false;
+  let lastToggleHow = null;
+
+  // 剛被游標碰到觸發開合、游標還沒離開：此時按下去的那一下，落在的是「剛冒出來的
+  // 另一顆鈕」上，但使用者想點的是原本那顆
+  function justHoverToggled() {
+    return hoverLocked && lastToggleHow === 'hover';
+  }
 
   function lockHoverUntilAway() {
     if (IS_MOBILE_YT || hoverLocked) return;
@@ -6844,10 +6863,25 @@
     return !textAtPoint(e.clientX, e.clientY);
   }
 
+  // 兩下之間最多隔多久才算（系統預設的雙擊判定約 500ms，這裡減半）。dblclick 事件
+  // 本身是照系統設定發的，所以自己量兩次 pointerdown 的間隔，比較慢的雙擊不算。
+  const DBL_MAX_GAP = 250;
+  let lastDownAt = 0;
+  let downGap = Infinity;
+
+  function onDownForDbl(e) {
+    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    downGap = e.timeStamp - lastDownAt;
+    lastDownAt = e.timeStamp;
+  }
+
   function onBlankDblClick(e) {
     if (IS_MOBILE_YT || !state.dblToggle || !state.enabled || state.panelHidden) return;
+    if (downGap > DBL_MAX_GAP) return;
+    // 點眼睛鈕收起來的：只有點圓鈕能叫回來
+    if (state.panelCollapsed && state.clickCollapsed) return;
     if (!document.getElementById('el-panel') || !isBlankSpot(e)) return;
-    collapsePanel(!state.panelCollapsed);
+    collapsePanel(!state.panelCollapsed, 'dbl');
   }
 
   function hoverToggle(node, action) {
@@ -6910,8 +6944,17 @@
       mini.id = 'el-mini';
       mini.classList.toggle('el-ai-mode', state.aiMode);
       mini.title = '展開面板（也可點兩下網頁空白處）；按住可拖走';
-      mini.addEventListener('click', () => collapsePanel(false));
-      hoverToggle(mini, () => collapsePanel(false));
+      mini.addEventListener('click', () => {
+        // 游標碰到眼睛鈕已經先收起來、圓鈕剛好生在游標底下，這一下其實是點眼睛鈕：
+        // 維持收合，並記成「點的」，之後只認點圓鈕展開
+        if (justHoverToggled()) {
+          state.clickCollapsed = true;
+          saveSettings();
+          return;
+        }
+        collapsePanel(false, 'click');
+      });
+      hoverToggle(mini, () => { if (!state.clickCollapsed) collapsePanel(false, 'hover'); });
       // 圓鈕自己就是拖曳把手；搬到哪，展開後的面板就跟到哪（見 alignPanelToMini）
       makeDraggable(mini, mini, {
         onDrop: () => {
@@ -7233,6 +7276,7 @@
   window.addEventListener('resize', () => { if (!IS_MOBILE_YT) freezeLayoutRecord(); });
   document.addEventListener('pointerdown', onPickOutside, true);
   document.addEventListener('pointerdown', onSettingsOutside, true);
+  document.addEventListener('pointerdown', onDownForDbl, true);
   document.addEventListener('dblclick', onBlankDblClick, true);
   if (!IS_MOBILE_YT) {
     document.addEventListener('fullscreenchange', onFullscreenChange);
