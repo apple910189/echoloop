@@ -39,6 +39,7 @@
         "*://www.youtube.com/*"
       ],
       "js": [
+        "ext-mark.js",
         "content.js"
       ],
       "css": [

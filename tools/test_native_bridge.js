@@ -115,6 +115,7 @@ const anthropicOk = (payload) => ({
   console.log('沒有原生 handler（iOS Safari、桌面）：一切照舊走 postMessage');
   {
     const { el, posted, pagePosted } = makeEnv({ withNative: false });
+    await tick();   // 開頁的探測排在設定讀完之後（microtask），先讓它送出去
     check('沒有掛上原生橋', el.nativeBridge === false, el.nativeBridge);
     el.callBridge({ type: 'gloss', entries: [] }, 50);
     await tick();
@@ -126,6 +127,7 @@ const anthropicOk = (payload) => ({
 
   const { win, el, posted, pagePosted } = makeEnv({ withNative: true });
   const last = () => posted[posted.length - 1];
+  await tick();   // 同上：讓開頁那次探測先送出
 
   console.log('有原生 handler：探測金鑰狀態');
   check('掛上了原生橋', el.nativeBridge === true);

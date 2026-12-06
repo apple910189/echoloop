@@ -53,6 +53,49 @@
     }
   });
 
+  // ---------- 頁面資料：設定、選段、用量 ----------
+  //
+  // 這幾樣以前住在 youtube.com 的 localStorage：清網站資料就一起消失、停用或移除
+  // 擴充功能之後還留在 YouTube 的 origin 裡、設定頁的匯出與刪除也碰不到。現在存進
+  // chrome.storage.local，由這支直接讀寫 —— 不經過 service worker，開頁時不必等它醒來。
+  //
+  // **只開放這幾個鍵。** 任何 YouTube 頁面腳本都能送這則訊息；同一個 storage 裡還有
+  // 登入 token（sbSession）與用戶的 API 金鑰，鍵名不在白名單就一律拒絕，讀也一樣。
+  const KV_REQ = 'echoloop-kv-req';
+  const KV_RES = 'echoloop-kv-res';
+  const PAGE_KEYS = new Set(['echoloop-settings', 'echoloop-settings-at', 'echoloop-loops',
+    'echoloop-gloss-usage', 'echoloop-cloud-seeded']);
+
+  window.addEventListener('message', async (event) => {
+    if (stale()) return;
+    if (event.source !== window) return;
+    const msg = event.data;
+    if (!msg || msg.type !== KV_REQ || typeof msg.reqId !== 'string') return;
+    const reply = (p) => window.postMessage({ type: KV_RES, reqId: msg.reqId, ...p }, window.location.origin);
+    try {
+      if (msg.op === 'get') {
+        // wipeEpoch 一起回：content.js 要拿它判斷 localStorage 裡的舊資料是不是在
+        // 「刪除全部」之前留下的 —— 那種不能搬進來，搬了等於把刪掉的資料救回來
+        const got = await chrome.storage.local.get([...PAGE_KEYS, 'wipeEpoch']);
+        const values = {};
+        for (const k of PAGE_KEYS) if (k in got) values[k] = got[k];
+        reply({ ok: true, values, wipeEpoch: Number(got.wipeEpoch) || 0 });
+      } else if (msg.op === 'set') {
+        const items = msg.items;
+        const keys = items && typeof items === 'object' ? Object.keys(items) : [];
+        if (!keys.length) { reply({ ok: false, code: 'badreq' }); return; }
+        if (keys.some(k => !PAGE_KEYS.has(k))) { reply({ ok: false, code: 'badkey' }); return; }
+        await chrome.storage.local.set(items);
+        reply({ ok: true });
+      } else {
+        reply({ ok: false, code: 'badreq' });
+      }
+    } catch (e) {
+      // 擴充功能重載後，舊的這份 chrome.* 已經失效
+      reply({ ok: false, code: 'bridge', error: String(e && e.message || e) });
+    }
+  });
+
   // 用戶在設定頁存了或清掉金鑰 → 通知 MAIN world 重新問一次 getKeyState。
   // 刪除全部資料 → 通知 MAIN world 清自己的 localStorage。
   // 只送「變了」這件事，不帶任何內容：金鑰本身不能進 MAIN world，連「有沒有」
@@ -70,6 +113,17 @@
       if (changes.wipeEpoch && changes.wipeEpoch.newValue) {
         window.postMessage({ type: 'echoloop-wiped' }, window.location.origin);
       }
+      // 別的分頁改了頁面資料 → 這一頁的記憶體副本跟著更新。用量最需要：兩個分頁
+      // 各拿一份舊的計數往上加、再整份寫回去，後寫的會把先寫的那幾次吃掉，
+      // 每日上限就擋不住了。
+      const kv = {};
+      let any = false;
+      for (const k of PAGE_KEYS) {
+        if (!changes[k]) continue;
+        kv[k] = 'newValue' in changes[k] ? changes[k].newValue : null;
+        any = true;
+      }
+      if (any) window.postMessage({ type: 'echoloop-kv-changed', changes: kv }, window.location.origin);
     });
   } catch (e) { /* 沒有 storage 權限就只是要重新整理分頁才生效 */ }
 

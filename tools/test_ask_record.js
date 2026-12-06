@@ -81,6 +81,8 @@ function makeEnv({ hasBridge = true, bridgeStore = hasBridge } = {}) {
       setItem: (k, v) => storage.set(k, v),
       getItem: (k) => storage.get(k) || null,
     },
+    // content.js 的頁面資料存放處（iOS／userscript 那一支：localStorage + JSON）
+    storeSet: (k, v) => storage.set(k, JSON.stringify(v)),
     self: { crypto: { randomUUID: () => 'uuid-' + (env._n = (env._n || 0) + 1) } },
     pushed,
   };
