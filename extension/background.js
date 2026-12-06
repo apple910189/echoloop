@@ -704,6 +704,7 @@ function withQueue(fn) {
 // 排隊。沒設定雲端或沒登入就直接不排 —— 呼叫端一律當成成功，
 // 因為對使用者來說「這台機器沒接雲端」不是錯誤，本地該做的事都做完了。
 async function syncEnqueue(items) {
+  if (wiping) return { ok: true, queued: 0 };   // 刪除進行中：排進來的會被刪掉，乾脆不收
   const sb = supa();
   if (!sb) return { ok: true, queued: 0 };
   const conf = await sb.loadConfig();
@@ -770,6 +771,7 @@ function alignRows(rows) {
 let flushInFlight = null;
 
 async function doFlush() {
+  if (wiping) return { ok: true, sent: 0 };
   const sb = supa();
   if (!sb) return { ok: true, sent: 0 };
 
@@ -906,6 +908,7 @@ chrome.runtime.onInstalled?.addListener(() => { syncFlush(); });
 const PUSH_CHUNK = 500;
 
 async function syncPushAll() {
+  if (wiping) return { ok: false, code: 'wiping', error: '正在刪除資料，稍後再試' };
   const sb = supa();
   if (!sb) return { ok: false, code: 'noconfig' };
   const session = await sb.getSession();
@@ -994,6 +997,7 @@ async function syncPushAll() {
 const PULL_LIMIT = 5000;
 
 async function syncPull() {
+  if (wiping) return { ok: false, code: 'wiping', error: '正在刪除資料，稍後再試' };
   const sb = supa();
   if (!sb) return { ok: false, code: 'noconfig' };
   const session = await sb.getSession();
@@ -1119,6 +1123,119 @@ async function syncPull() {
   });
 
   return { ok: true, ...stats };
+}
+
+// ---------- 刪除：全部資料、整個帳號 ----------
+//
+// 只能從擴充功能自己的頁面（設定頁）觸發 —— 這兩條要是 YouTube 頁面經 bridge
+// 就叫得到，任何一段頁面腳本都能把用戶的資料整個抹掉。
+//
+// **最大的風險不是刪不掉，是刪完又長回來。** 三條路會把剛刪掉的東西送回雲端：
+//   1. 同步佇列裡還沒送出的項目
+//   2. 刪除當下正在飛的那一次沖佇列（它在開始時就拍了快照）
+//   3. 「整份上傳」把本地快取整包推上去
+// 所以順序是：先舉起 wiping 旗標（新的排隊直接丟掉、新的沖佇列直接返回）→ 等正在飛
+// 的那次落地 → 清空佇列 → 刪雲端 → 刪本地。雲端刪失敗就停在那裡、不動本地，
+// 重按一次會從頭再來（DELETE 是冪等的）；反過來先清本地的話，雲端失敗時用戶手上
+// 就只剩一份「以為刪了其實還在」的雲端資料，連自己有什麼都看不到。
+//
+// YouTube 頁面的 localStorage（設定、選段、用量）service worker 碰不到。這裡只寫下
+// wipeEpoch，bridge.js 轉告頁面，content.js 自己清 —— 見 content.js 的 wipePageData。
+
+let wiping = false;
+const WIPE_EPOCH_KEY = 'wipeEpoch';
+
+// 雲端逐表刪。順序只影響 ask_messages（它也會被 ask_sessions 的 cascade 帶走）；
+// 先刪子表，萬一中途失敗，留下的至少不是一堆指向不存在場次的訊息。
+// SYNC_TABLES 的 key 就是全部九張表 —— 用它而不是另抄一份清單，新加一張表時
+// 不會漏刪（test_delete.js 會比對兩者）。
+const DELETE_ORDER = ['ask_messages', ...Object.keys(SYNC_TABLES).filter(t => t !== 'ask_messages')];
+
+async function quiesceSync() {
+  wiping = true;
+  // 等正在飛的那次（以及它排好的下一輪）落地。它們看到 wiping 會早早返回，
+  // 但已經送出去的請求收不回來 —— 所以一定要等，雲端的刪除才會是最後一個寫入。
+  try { await flushInFlight; } catch (e) { /* 失敗也算落地了 */ }
+  try { await flushPending; } catch (e) { /* 同上 */ }
+  await withQueue(async () => { await writeQueue([]); });
+}
+
+async function deleteCloudRows(sb, uid) {
+  const failed = [];
+  for (const t of DELETE_ORDER) {
+    // 一定要帶 user_id 條件：Supabase 開了 pg-safeupdate，沒有 where 的 DELETE
+    // 直接被拒。RLS 本來就只讓你刪自己的，這個條件只是讓意圖寫在請求裡。
+    const res = await sb.sbFetch(`${t}?user_id=eq.${encodeURIComponent(uid)}`, {
+      method: 'DELETE',
+      headers: { Prefer: 'return=minimal' },
+    });
+    if (!res.ok) failed.push({ table: t, code: res.code, status: res.status, error: res.error });
+  }
+  return failed;
+}
+
+// 清掉本地的一切，只留 keep 裡的鍵。留哪些由呼叫端決定：刪資料要留登入狀態，
+// 刪帳號不留；用戶自己的 API 金鑰兩種都留 —— 它是這台裝置的設定，不是用戶的
+// 紀錄，刪掉只會讓用戶回頭再貼一次。
+async function wipeLocal(keep) {
+  const all = await chrome.storage.local.get(null);
+  const drop = Object.keys(all).filter(k => !keep.has(k));
+  if (drop.length) await chrome.storage.local.remove(drop);
+  await chrome.storage.local.set({ [WIPE_EPOCH_KEY]: Date.now() });
+  return drop.length;
+}
+
+async function wipeAll() {
+  await quiesceSync();
+  try {
+    const sb = supa();
+    const conf = sb ? await sb.loadConfig() : null;
+    const session = conf ? await sb.getSession() : null;
+    let cloud = 'none';   // none = 沒接雲端或沒登入，只清本地
+    if (session && session.user) {
+      const failed = await deleteCloudRows(sb, session.user.id);
+      if (failed.length) {
+        return { ok: false, code: 'cloud', failed,
+                 error: `${failed.length} 張表沒刪成功：${failed.map(f => f.table).join('、')}` };
+      }
+      cloud = 'deleted';
+    }
+    const keys = await wipeLocal(new Set(['sbSession', USER_KEY, WIPE_EPOCH_KEY]));
+    return { ok: true, cloud, localKeys: keys };
+  } finally {
+    wiping = false;
+  }
+}
+
+async function deleteAccount() {
+  const sb = supa();
+  if (!sb || !(await sb.loadConfig())) return { ok: false, code: 'noconfig' };
+  const session = await sb.getSession();
+  if (!session || !session.user) return { ok: false, code: 'signedout' };
+
+  await quiesceSync();
+  try {
+    // 每張表都 on delete cascade，刪掉 auth.users 那一列就全部帶走 —— 不必先逐表刪。
+    const res = await sb.sbFetch('rpc/delete_my_account', { method: 'POST', body: {} });
+    if (!res.ok) {
+      // 404 = 函式不存在：schema.sql 新增的這段還沒貼到 Supabase 上跑過
+      if (res.status === 404) {
+        return { ok: false, code: 'noschema',
+                 error: '雲端還沒有 delete_my_account。請到 Supabase SQL Editor 重跑一次 supabase/schema.sql' };
+      }
+      return res;
+    }
+    if (res.data !== 1) {
+      return { ok: false, code: 'notfound', error: `伺服器回報刪掉 ${res.data} 個帳號（預期 1）` };
+    }
+    const keys = await wipeLocal(new Set([USER_KEY, WIPE_EPOCH_KEY]));
+    // 本地的 session 上面已經清掉了；這裡再走一次登出，是為了讓 supabase.js 的
+    // 狀態（以及撤銷 refresh token 的嘗試）跟「登出」完全一致。失敗無所謂。
+    try { await sb.signOut(); } catch (e) { /* 帳號都沒了，撤銷失敗是預期中的 */ }
+    return { ok: true, localKeys: keys };
+  } finally {
+    wiping = false;
+  }
 }
 
 // ---------- 提問紀錄的讀取 ----------
@@ -1247,6 +1364,25 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   // 這幾條會被 YouTube 頁面經由 bridge 呼叫到，所以一律不回傳 token、
   // 不接受任意查詢字串。authState 只回「登入了沒」與 email，跟 getKeyState
   // 只回布林是同一個原則。
+
+  if (msg.type === 'wipeAll' || msg.type === 'deleteAccount') {
+    if (!fromExtensionPage(_sender)) {
+      sendResponse({ ok: false, code: 'forbidden' });
+      return false;
+    }
+    (msg.type === 'wipeAll' ? wipeAll() : deleteAccount()).then(sendResponse)
+      .catch(e => sendResponse({ ok: false, code: 'internal', error: String(e && e.message || e) }));
+    return true;
+  }
+
+  // content.js 啟動時比對：頁面上的資料是不是在上一次「刪除全部」之前寫的。
+  // 只回一個時間戳，誰問都無妨。
+  if (msg.type === 'wipeEpoch') {
+    chrome.storage.local.get(WIPE_EPOCH_KEY)
+      .then(got => sendResponse({ ok: true, epoch: Number(got[WIPE_EPOCH_KEY]) || 0 }))
+      .catch(() => sendResponse({ ok: true, epoch: 0 }));
+    return true;
+  }
 
   if (msg.type === 'authState') {
     const sb = supa();

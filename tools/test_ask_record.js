@@ -66,6 +66,7 @@ function makeEnv({ hasBridge = true, bridgeStore = hasBridge } = {}) {
       glossDailyCap: 200,
     },
     CLOUD_TIMEOUT_MS: 8000,
+    pageWiped: false,   // content.js 的「刪除全部之後不寫」旗標（見 wipePageData）
     USAGE_KEY: 'echoloop-gloss-usage',
     getVideoId: () => 'dQw4w9WgXcQ',
     videoTitle: () => 'Rick Astley - Never Gonna Give You Up',

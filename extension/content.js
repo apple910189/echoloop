@@ -8,6 +8,11 @@
   // 版本號單一來源：tools/build_userscript.py 會從這裡讀取並同步 manifest.json 與 userscript 頭
   const ECHOLOOP_VERSION = '0.56.0';
   const STORAGE_KEY = 'echoloop-settings';
+  // 設定頁按過「刪除全部」之後，這一頁記憶體裡還留著刪除前的設定、選段與詞義。
+  // 從那一刻起到重新整理為止，什麼都不寫（見 wipePageData）—— 否則下一次存設定、
+  // 下一次查字，就把剛刪掉的東西又寫回本地、再排進同步佇列送回雲端。
+  // 放在最上面：saveSettings 在初始化途中就可能被呼叫，宣告晚了會撞上 TDZ。
+  let pageWiped = false;
   const SPEED_MIN = 0.1;
   const SPEED_MAX = 4.0;
   const SEEK_MIN = 0.5;
@@ -134,6 +139,7 @@
   }
 
   function saveSettings() {
+    if (pageWiped) return;
     recordLayout();   // 版面隨時記：每次存設定都把當下的擺法寫進目前模式那一組
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify({
@@ -581,6 +587,7 @@
   }
 
   function saveSegLoops() {
+    if (pageWiped) return;
     const vid = getVideoId();
     if (!vid) return;
     try {
@@ -1407,6 +1414,48 @@
     }
   });
 
+  // ---------- 刪除全部之後：清掉這一頁自己的資料 ----------
+  //
+  // 設定、選段、用量住在 youtube.com 的 localStorage，service worker 碰不到。設定頁
+  // 刪除時只在 chrome.storage 寫下 wipeEpoch；這裡拿它跟上次清過的時間比，比較新
+  // 就清。兩個時機：bridge.js 即時轉告（分頁開著的時候），以及下次載入時探測橋接
+  // （刪除當下沒開 YouTube 的話，舊資料要等到這時才清得到）。
+  const WIPE_SEEN_KEY = 'echoloop-wipe-seen';
+
+  async function checkWipe() {
+    const res = await callBridge({ type: 'wipeEpoch' }, 8000);
+    const epoch = (res && res.ok && Number(res.epoch)) || 0;
+    if (!epoch) return false;
+    let seen = 0;
+    try { seen = Number(localStorage.getItem(WIPE_SEEN_KEY)) || 0; } catch (e) { /* 讀不到當 0 */ }
+    if (epoch <= seen) return false;
+    wipePageData(epoch);
+    return true;
+  }
+
+  function wipePageData(epoch) {
+    pageWiped = true;
+    try {
+      const keys = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('echoloop-') && k !== WIPE_SEEN_KEY) keys.push(k);
+      }
+      for (const k of keys) localStorage.removeItem(k);
+      localStorage.setItem(WIPE_SEEN_KEY, String(epoch));
+    } catch (e) { /* localStorage 被停用就沒有東西可清 */ }
+    // 舊版詞義快取（擴充功能裡已經搬走，但搬家前那份可能還在）
+    try { indexedDB.deleteDatabase(IDB_NAME); } catch (e) { /* ignore */ }
+    toast('EchoLoop：你的資料已刪除。重新整理這一頁之前，這一頁不會再記錄任何東西');
+  }
+
+  window.addEventListener('message', (event) => {
+    if (event.source !== window) return;
+    const msg = event.data;
+    if (!msg || msg.type !== 'echoloop-wiped') return;
+    checkWipe();
+  });
+
   // ---------- iOS：原生橋接 ----------
   //
   // iOS app 是 WKWebView 殼，沒有擴充功能、也沒有 bridge.js，所以 postMessage 那條路
@@ -1510,7 +1559,14 @@
     return glossState.hasBridge === true && glossState.bridgeStore;
   }
 
+  // 刪除之後到重新整理之前，會寫進擴充功能儲存或同步佇列的訊息一律不送
+  const WRITE_TYPES = new Set(['cachePut', 'videoPut', 'transPut', 'askCachePut',
+    'syncPush', 'syncPushAll', 'syncPull', 'cacheImport']);
+
   function callBridge(payload, timeoutMs = BRIDGE_TIMEOUT_MS) {
+    if (pageWiped && payload && WRITE_TYPES.has(payload.type)) {
+      return Promise.resolve({ ok: false, code: 'wiped' });
+    }
     if (nativeBridge) return nativeBridge.call(payload);
     return new Promise((resolve) => {
       const reqId = `el-${Date.now()}-${bridgeSeq++}`;
@@ -1536,7 +1592,7 @@
   // 沒接雲端、沒登入、或根本沒有橋（iOS 的 userscript）時，這一層就是靜靜地
   // 什麼都不做。所有呼叫點都不檢查回傳值，也不該檢查。
   function cloudPush(items) {
-    if (!items || !items.length) return;
+    if (!items || !items.length || pageWiped) return;
     if (!hasCloud()) return;
     try {
       callBridge({ type: 'syncPush', items }, CLOUD_TIMEOUT_MS);
@@ -1567,6 +1623,9 @@
     for (const timeout of [8000, 8000]) {
       const res = await callBridge({ type: 'getKeyState' }, timeout);
       if (res && res.ok) {
+        // 先比對刪除時間，才宣告橋接可用：hasCloud() 一成立，設定與選段就可能被推上去，
+        // 而頁面上的這一份可能正是上次「刪除全部」之前留下的
+        if (res.store) await checkWipe();
         glossState.hasBridge = true;
         glossState.hasKey = Boolean(res.hasKey);
         glossState.bridgeStore = Boolean(res.store);
@@ -2937,7 +2996,9 @@
       u.inTok += usage.input_tokens || 0;
       u.outTok += usage.output_tokens || 0;
     }
-    try { localStorage.setItem(USAGE_KEY, JSON.stringify(u)); } catch (e) { /* ignore */ }
+    if (!pageWiped) {
+      try { localStorage.setItem(USAGE_KEY, JSON.stringify(u)); } catch (e) { /* ignore */ }
+    }
     updateUsageLabel();
 
     const clientId = newId();
@@ -6649,5 +6710,7 @@
     // 靠整套 DOM 互動去間接觸發，那種測試壞掉時看不出是哪裡壞。
     callBridge, probeBridge, glossState, cacheBackend, hasCloud,
     nativeBridge: Boolean(nativeBridge),
+    // 刪除之後的頁面清理（tools/test_wipe_page.js）
+    checkWipe, saveSettings, get pageWiped() { return pageWiped; },
   };
 })();

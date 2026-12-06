@@ -54,14 +54,22 @@
   });
 
   // 用戶在設定頁存了或清掉金鑰 → 通知 MAIN world 重新問一次 getKeyState。
+  // 刪除全部資料 → 通知 MAIN world 清自己的 localStorage。
   // 只送「變了」這件事，不帶任何內容：金鑰本身不能進 MAIN world，連「有沒有」
   // 也該由 service worker 回答（開發者金鑰優先，光看這一個鍵判斷不出來）。
   // 少了這一則，用戶在設定頁貼完金鑰回到 YouTube，得重新整理分頁才會生效。
   try {
     chrome.storage.onChanged.addListener((changes, area) => {
       if (stale()) return;
-      if (area !== 'local' || !changes.userApiKey) return;
-      window.postMessage({ type: 'echoloop-key-changed' }, window.location.origin);
+      if (area !== 'local') return;
+      if (changes.userApiKey) {
+        window.postMessage({ type: 'echoloop-key-changed' }, window.location.origin);
+      }
+      // 設定頁按了「刪除全部」。頁面 localStorage 裡的設定、選段與用量 service
+      // worker 碰不到，只能請 content.js 自己清（見 content.js 的 wipePageData）
+      if (changes.wipeEpoch && changes.wipeEpoch.newValue) {
+        window.postMessage({ type: 'echoloop-wiped' }, window.location.origin);
+      }
     });
   } catch (e) { /* 沒有 storage 權限就只是要重新整理分頁才生效 */ }
 
