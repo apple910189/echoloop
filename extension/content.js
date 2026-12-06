@@ -256,6 +256,8 @@
     mobileMore: false,    // 手機版面板的進階區（詞義／詞庫）是否展開
     panelHidden: false,   // 工具列圖示的整體隱藏（連 EL 圓鈕一起收掉）
     panelCollapsed: false,// 標題列眼睛鈕的收合：面板縮成一顆 EL 圓鈕
+    hoverToggle: true,    // 游標碰到眼睛鈕／EL 圓鈕就開合（桌面版，⚙ 裡可關）
+    dblToggle: true,      // 點兩下網頁空白處開合（桌面版，⚙ 裡可關；見 isBlankSpot）
     panelPos: null,       // {left, top}，null 表示用預設右下角
     panelSize: null,      // 拉過角之後的 {width, height}，null 表示內容撐開的自動大小
     miniPos: null,        // EL 圓鈕的位置（收合當下眼睛鈕所在的位置）
@@ -299,6 +301,8 @@
       if (typeof askSize === 'number') state.askTextSize = clamp(Math.round(askSize), TEXT_SIZE_MIN, TEXT_SIZE_MAX);
       if (typeof s.panelHidden === 'boolean') state.panelHidden = s.panelHidden;
       if (typeof s.panelCollapsed === 'boolean') state.panelCollapsed = s.panelCollapsed;
+      if (typeof s.hoverToggle === 'boolean') state.hoverToggle = s.hoverToggle;
+      if (typeof s.dblToggle === 'boolean') state.dblToggle = s.dblToggle;
       if (typeof s.glossEnabled === 'boolean') state.glossEnabled = s.glossEnabled;
       if (typeof s.glossDailyCap === 'number') state.glossDailyCap = clamp(s.glossDailyCap, 0, 10000);
       // 白名單過濾：舊設定可能存著已經下架的模型名，那會讓每次提問都 404
@@ -336,6 +340,8 @@
         askTextSize: state.askTextSize,
         panelHidden: state.panelHidden,
         panelCollapsed: state.panelCollapsed,
+        hoverToggle: state.hoverToggle,
+        dblToggle: state.dblToggle,
         panelPos: state.panelPos,
         panelSize: state.panelSize,
         miniPos: state.miniPos,
@@ -5491,7 +5497,22 @@
     askSizeRow.append(el('span', 'el-label', 'AI 字級'), ...sizeCtl('askTextSize', 'AI 提問', 'ask'));
     // 金鑰列（桌面版）：只顯示有沒有，按「設定」開擴充功能的設定頁。金鑰只能在那一頁
     // 輸入 —— 這個面板跑在 YouTube 頁面裡，打在這裡的東西 YouTube 的腳本讀得到。
-    const settingsRows = [alphaRow, subSizeRow, askSizeRow];
+    // 開合方式：點眼睛鈕／EL 圓鈕之外的兩種捷徑，各自可關
+    const toggleRow = el('div', 'el-row');
+    const toggleCheck = (key, text, tip) => {
+      const label = el('label', 'el-scroll-label');
+      const box = el('input');
+      box.type = 'checkbox';
+      box.checked = state[key];
+      label.title = tip;
+      box.addEventListener('change', () => { state[key] = box.checked; saveSettings(); });
+      label.append(box, document.createTextNode(text));
+      return label;
+    };
+    toggleRow.append(el('span', 'el-label', '開合'),
+      toggleCheck('hoverToggle', '游標碰到', '游標碰到眼睛鈕或 EL 圓鈕就收合／展開（不勾就要點）'),
+      toggleCheck('dblToggle', '點兩下空白處', '在網頁上原本點兩下沒反應的空白處點兩下，收合／展開面板（影片、文字、按鈕上不算）'));
+    const settingsRows = [alphaRow, subSizeRow, askSizeRow, toggleRow];
     if (!nativeBridge) {
       const keyRow = el('div', 'el-row');
       const keyStatus = el('span', 'el-gloss-usage');
@@ -5567,7 +5588,7 @@
     powerBtn.addEventListener('click', () => setEnabled(false));
     const hideBtn = el('button', 'el-btn el-close-btn el-hide-btn');
     hideBtn.appendChild(eyeOffIcon());
-    hideBtn.title = IS_MOBILE_YT ? '收合面板（點右下角浮球展開）' : '收合面板（游標碰到就縮成一顆 EL 圓鈕，碰到圓鈕再展開）';
+    hideBtn.title = IS_MOBILE_YT ? '收合面板（點右下角浮球展開）' : '收合面板（縮成一顆 EL 圓鈕；也可點兩下網頁空白處開合，見 ⚙）';
     hideBtn.addEventListener('click', () => collapsePanel(true));
     hoverToggle(hideBtn, () => collapsePanel(true));
     const btns = el('div', 'el-panel-btns');
@@ -6783,12 +6804,58 @@
     window.addEventListener('pointermove', onMove, true);
   }
 
+  // 點兩下網頁的空白處開合。只認「原本點兩下沒有反應」的地方：影片（全螢幕）、
+  // 文字（選字）、連結與按鈕、圖片都已經有自己的雙擊意思，搶過來會壞掉原本的功能。
+  // 判斷的是游標底下那一點，不是 target 整塊 —— 段落元素的空白邊和字本身是同一個
+  // target，只看 target 的話點在字上也會觸發。
+  const NOT_BLANK = [
+    '[id^="el-"]',   // EchoLoop 自己（面板、工作區、圓鈕、設定）
+    '#movie_player, .html5-video-player, ytd-player, video, iframe, canvas, img, svg, picture',
+    'a, button, input, textarea, select, option, label, summary',
+    '[contenteditable=""], [contenteditable="true"]',
+    '[role="button"], [role="link"], [role="slider"], [role="tab"], [role="menuitem"], [role="checkbox"], [role="option"], [role="textbox"]',
+  ].join(', ');
+
+  function textAtPoint(x, y) {
+    const range = document.caretRangeFromPoint && document.caretRangeFromPoint(x, y);
+    if (!range) return false;
+    const node = range.startContainer;
+    if (!node || node.nodeType !== Node.TEXT_NODE || !node.data.trim()) return false;
+    // caretRangeFromPoint 在空白處也會吸到最近的字，要確認那個字真的蓋住這一點
+    const r = document.createRange();
+    for (const off of [range.startOffset - 1, range.startOffset]) {
+      if (off < 0 || off >= node.data.length) continue;
+      r.setStart(node, off);
+      r.setEnd(node, off + 1);
+      for (const b of r.getClientRects()) {
+        if (x >= b.left - 1 && x <= b.right + 1 && y >= b.top - 1 && y <= b.bottom + 1) return true;
+      }
+    }
+    return false;
+  }
+
+  function isBlankSpot(e) {
+    const t = e.target;
+    if (!t || t.nodeType !== Node.ELEMENT_NODE) return false;
+    if (t.closest(NOT_BLANK)) return false;
+    // 游標不是一般箭頭就代表那裡可以操作（pointer、text、grab……）
+    const cur = getComputedStyle(t).cursor;
+    if (cur !== 'auto' && cur !== 'default') return false;
+    return !textAtPoint(e.clientX, e.clientY);
+  }
+
+  function onBlankDblClick(e) {
+    if (IS_MOBILE_YT || !state.dblToggle || !state.enabled || state.panelHidden) return;
+    if (!document.getElementById('el-panel') || !isBlankSpot(e)) return;
+    collapsePanel(!state.panelCollapsed);
+  }
+
   function hoverToggle(node, action) {
     if (IS_MOBILE_YT) return;
     let timer = null;
     const cancel = () => { clearTimeout(timer); timer = null; };
     node.addEventListener('pointerenter', (e) => {
-      if (e.pointerType !== 'mouse' || e.buttons || hoverLocked) return;
+      if (!state.hoverToggle || e.pointerType !== 'mouse' || e.buttons || hoverLocked) return;
       cancel();
       timer = setTimeout(() => {
         timer = null;
@@ -6842,7 +6909,7 @@
       mini = el('button', 'el-mini', 'EL');
       mini.id = 'el-mini';
       mini.classList.toggle('el-ai-mode', state.aiMode);
-      mini.title = '游標碰到就展開面板；按住可拖走';
+      mini.title = '展開面板（也可點兩下網頁空白處）；按住可拖走';
       mini.addEventListener('click', () => collapsePanel(false));
       hoverToggle(mini, () => collapsePanel(false));
       // 圓鈕自己就是拖曳把手；搬到哪，展開後的面板就跟到哪（見 alignPanelToMini）
@@ -7166,6 +7233,7 @@
   window.addEventListener('resize', () => { if (!IS_MOBILE_YT) freezeLayoutRecord(); });
   document.addEventListener('pointerdown', onPickOutside, true);
   document.addEventListener('pointerdown', onSettingsOutside, true);
+  document.addEventListener('dblclick', onBlankDblClick, true);
   if (!IS_MOBILE_YT) {
     document.addEventListener('fullscreenchange', onFullscreenChange);
     document.addEventListener('webkitfullscreenchange', onFullscreenChange);
