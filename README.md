@@ -64,6 +64,7 @@ Chrome MV3 extension，位於 `extension/`，content script 以 MAIN world 注�
 11. ✅ 自帶金鑰（BYOK）：用戶在設定頁貼上自己的 Anthropic 金鑰（見下方「自帶金鑰」）
 12. ✅ 刪除資料：刪單場提問、刪除全部資料、刪除帳號（見下方「刪除資料」）
 13. ✅ 整包匯出：設定頁一個按鈕，雲端九張表加本地儲存存成一個 JSON（見下方「匯出資料」）
+14. ✅ 設定、選段、用量改存擴充功能儲存，不再放 youtube.com 的 localStorage（見下方「頁面資料搬家」）
 
 ### 帳號與雲端紀錄（2026-08-03，v0.22.0）
 
@@ -175,8 +176,8 @@ User），並關掉註冊 —— 只給自己用時少一個入口比較安全�
 
 寫入端接在 `background.js` 既有的 put 函式上（`cachePut` / `videoPut` / `transPut` /
 `askCachePut`），
-選段與設定則在 `content.js` 那側 —— 它們住在 youtube.com 的 `localStorage`，
-service worker 碰不到。**讀路徑一行都沒動**：查詞、翻譯、開面板永遠只讀本地。
+選段與設定則在 `content.js` 那側 —— 它們當時住在 youtube.com 的 `localStorage`，
+service worker 碰不到（v0.59.0 起搬進 `chrome.storage.local`，推送仍由 content.js 做）。**讀路徑一行都沒動**：查詞、翻譯、開面板永遠只讀本地。
 
 **`videoPut` 要比對再推。** `content.js` 每次傳的是**整份** words，不是這次新增的
 那幾個。全部排進佇列的話，每查一個新字就等於重送整部影片的詞庫，一部片幾百個字，
@@ -218,7 +219,7 @@ service worker 碰不到。**讀路徑一行都沒動**：查詞、翻譯、開�
 設定頁的「整份上傳」補這一半：把本地現有的詞庫與譯文分批直接 POST（不走佇列，
 佇列上限 2000，一份成熟的詞庫遠超過）。中途失敗就停下並回報送出多少，重按會接著
 做 —— 所有表都是 `ignore-duplicates`，重送安全。選段與設定則在 `content.js` 第一次
-載入時整份推一次，之後靠 `localStorage` 的旗標跳過。
+載入時整份推一次，之後靠 `echoloop-cloud-seeded` 旗標跳過。
 
 登入成功後自動回填一次 —— 那一刻正是「這台機器可能什麼都沒有」的時候。
 設定頁另有「從雲端還原」可以手動觸發。
@@ -274,7 +275,7 @@ service worker 碰不到。**讀路徑一行都沒動**：查詞、翻譯、開�
 | 動作 | 在哪裡 | 刪什麼 |
 |---|---|---|
 | 刪一場提問 | 儀表板，展開那一場之後的「刪除這場對話」 | `ask_sessions` 那一列，`ask_messages` 由 cascade 帶走 |
-| 刪除所有資料（保留帳號） | 設定頁 → 刪除資料 | 雲端九張表 + 這台裝置的擴充功能儲存 + YouTube 分頁的 localStorage |
+| 刪除所有資料（保留帳號） | 設定頁 → 刪除資料 | 雲端九張表 + 這台裝置的擴充功能儲存（含設定、選段、用量）+ YouTube 分頁 localStorage 裡的舊資料 |
 | 刪除帳號 | 設定頁 → 刪除資料（登入時才出現） | `delete_my_account()`：刪 `auth.users` 那一列，九張表由 cascade 帶走；本地同上，並登出 |
 
 **套用：刪帳號要重跑一次 `supabase/schema.sql`**（新增了 `delete_my_account`）。沒跑的話
@@ -288,8 +289,10 @@ service worker 碰不到。**讀路徑一行都沒動**：查詞、翻譯、開�
 **雲端刪失敗就停下、不動本地。** DELETE 是冪等的，重按一次從頭再來；反過來先清本地的話，
 雲端失敗時用戶手上只剩一份「以為刪了其實還在」的雲端資料，而且連自己有什麼都看不到。
 
-**YouTube 分頁的 localStorage service worker 碰不到。** 刪除時只在 `chrome.storage.local`
-寫下 `wipeEpoch`；`bridge.js` 即時轉告開著的分頁，沒開的則在下次載入、探測橋接時比對
+**YouTube 分頁那一側要自己處理。** 設定、選段、用量從 v0.59.0 起在 `chrome.storage.local`，
+`wipeLocal` 一併刪掉（見「頁面資料搬家」）；但開著的分頁記憶體裡還有一份，iOS／userscript
+與還沒搬家的舊資料還在 youtube.com 的 `localStorage`，這些 service worker 碰不到。刪除時在
+`chrome.storage.local` 寫下 `wipeEpoch`；`bridge.js` 即時轉告開著的分頁，沒開的則在下次載入、探測橋接時比對
 （`echoloop-wipe-seen`）。**比對一定在宣告橋接可用之前做**：`hasCloud()` 一成立，頁面上
 那份刪除前的設定就可能被推上去。清完之後到重新整理之前，這一頁記憶體裡還有舊的設定與
 詞義，所以 `pageWiped` 期間存設定、記用量、寫快取、排同步一律不做（查字照常能用）。
@@ -343,9 +346,8 @@ not_included [ 這個檔沒有的東西，寫成文字 ]
 
 **刻意沒做 / 做不到的：**
 
-- **YouTube 分頁 localStorage 裡的設定、選段、今日用量不在本地那一段。** service worker
-  碰不到 youtube.com 的 origin。登入時雲端有一份（`settings` / `loops` / `usage_events`）；
-  沒登入就沒有，設定頁的說明文字會跟著改口。根治是「上架前的缺口」第 4 項
+- **升級後還沒開過 YouTube 的話，設定與選段還在 youtube.com 的 `localStorage`**，不在
+  匯出檔裡。開一次 YouTube 就會搬進擴充功能儲存（見「頁面資料搬家」，v0.59.0 起）
 - **匯出途中別的裝置寫入**，offset 可能位移而重複或漏掉一兩列。要完全一致得用
   keyset 分頁或伺服器端快照，對「留一份自己的紀錄」來說不值得
 - **沒有「匯入整包」。** 詞庫的匯出／匯入（面板上的「詞庫」）照舊；整包匯出是給人帶走與
@@ -356,6 +358,75 @@ not_included [ 這個檔沒有的東西，寫成文字 ]
 測試：`node tools/test_export.js`（翻頁翻完，包括 max-rows 比頁大小還小、剛好整數倍；
 排序欄對 schema 的主鍵；九張表一張不少；一張失敗就整份失敗；沒有 token 與金鑰；
 YouTube 頁面拿不到）。每一道把關都拿掉過一次，確認測試會紅。
+
+### 頁面資料搬家：設定、選段、用量（2026-12-06，v0.59.0）
+
+`echoloop-settings`、`echoloop-settings-at`、`echoloop-loops`、`echoloop-gloss-usage`、
+`echoloop-cloud-seeded` 這五個鍵，**擴充功能裡**從 youtube.com 的 `localStorage` 搬進
+`chrome.storage.local`（鍵名不變，值從 JSON 字串變成物件）。iOS app 與 userscript
+沒有擴充功能，照舊用 `localStorage`。
+
+**換到什麼：**
+
+- **清 YouTube 的網站資料不再把設定、選段、用量一起清掉**；停用或移除擴充功能之後，
+  它們也不會繼續躺在 YouTube 的 origin 裡
+- **沒登入也匯出得到**：它們在 `chrome.storage.local`，跟著匯出檔的本地那一段走
+- **刪除由 background 直接刪**，不必等某個 YouTube 分頁打開來自己清
+
+**沒換到的（要講清楚，不然會以為比實際安全）：** 擴充功能啟用時，YouTube 的頁面腳本
+仍然拿得到這幾樣。content.js 跑在 MAIN world，跟 YouTube 的程式共用 `window`；
+bridge 的讀寫請求與變動通知走 `postMessage`，頁面腳本聽得到，也能自己送請求。
+這是 MAIN world 的本質，要避開得把整個 content.js 搬到 ISOLATED world —— 那就拿不到
+YouTube 播放器的 JS 物件，是另一個量級的改寫。
+
+**這五個鍵以外的一律不開放。** `bridge.js` 有白名單：同一個 `chrome.storage.local` 裡還有
+登入 token 與 API 金鑰，鍵名不在名單裡的讀寫整批拒絕。
+
+#### 怎麼接上去
+
+- **由 `bridge.js` 直接讀寫 `chrome.storage.local`**，不經過 service worker：開頁時要先
+  讀到設定才建面板，叫醒休眠中的 service worker 要好幾秒，ISOLATED world 的 content
+  script 自己就有 `chrome.storage`，幾毫秒
+- **content.js 留一份記憶體副本，讀取維持同步**：`loadSettings`、`readUsage`、
+  `readAllSegs` 散在幾十個呼叫點，全部改成 async 的代價遠大於維護一份副本
+- **怎麼知道自己在擴充功能裡**：manifest 把 `ext-mark.js` 排在 content.js 前面（同一個
+  MAIN world），它只設 `window.__echoloopExt = true`。不用「問 bridge 有沒有回」來判斷：
+  等不到回覆時分不出是「不在擴充功能裡」還是「擴充功能剛重載、橋還沒接上」，前者該用
+  `localStorage`，後者用了會把設定寫到錯的地方，下次開頁變回預設值
+- **開頁要等設定讀回來才建面板**（`pageStoreLoaded`），否則面板先用預設值畫一次再跳位置。
+  讀到之前的寫入只進記憶體、不送出 —— 送出去就是拿預設值蓋掉用戶的設定。
+  bridge 一直不在（擴充功能剛重載）時這一頁用預設值、什麼都不寫，重新整理就好
+- **bridge 晚到**：兩支 content script 的載入順序沒有保證。bridge 上線時會廣播
+  `echoloop-gloss-ready`，等在半路的讀取就地失敗、立刻重送，不必等滿 1.5 秒逾時
+
+#### 跨分頁
+
+每個分頁有自己的記憶體副本。只靠副本的話，兩個分頁各拿一份舊的用量往上加、再整份寫回，
+後寫的會把先寫的那幾次吃掉，每日上限就擋不住了。所以 `bridge.js` 把這五個鍵的
+`storage.onChanged` 轉成 `echoloop-kv-changed`，每個分頁更新自己的副本。
+
+**自己寫入的回聲要忽略**，否則連寫兩次時，第一次的回聲晚到會把副本倒回舊值。一開始用
+「寫入還沒收到回覆期間忽略」來判斷，測試（`slowEcho`）抓到不夠：Chrome 不保證
+`onChanged` 比 `set` 的回覆先到。現在改成記住這一頁 10 秒內寫過的值，收到的變動
+跟其中之一相同就當回聲。代價：別的分頁剛好寫了一個跟這一頁 10 秒內寫過**一模一樣**的
+值，這一頁會漏掉那一次同步 —— 設定是整份物件、用量的次數只增不減，實際上碰不到。
+
+#### 搬家（一次性，開第一個 YouTube 分頁時）
+
+- 擴充功能儲存**已經有**的鍵以它為準，`localStorage` 那份丟掉
+- **沒有**的才從 `localStorage` 補，**確定寫進去之後**才從 `localStorage` 刪；寫失敗就
+  留著，下次開頁再搬
+- `localStorage` 的資料比上一次「刪除全部」還舊（`wipeEpoch` > `echoloop-wipe-seen`）就
+  整份丟掉不搬：用戶刪除時這個分頁沒開，那份就一直躺在那裡，搬進來等於把刪掉的救回來。
+  `wipeEpoch` 跟著讀取一起回來，不必另外問 service worker
+- `echoloop-gloss-migrated`（舊 IndexedDB 搬家旗標）與 `echoloop-wipe-seen` 留在
+  `localStorage`：它們描述的是 youtube.com 那個 origin 裡的東西
+
+測試：`node tools/test_page_store.js` —— 真的 content.js 加真的 bridge.js，共用假的
+`window` 與 `chrome.storage`，兩個分頁共用一份儲存。搬家的四種情況、就緒前不寫、
+bridge 晚到與不在、兩個分頁同時記用量、回聲不倒回、白名單（YouTube 頁面腳本讀不到也
+寫不了 token 與金鑰）、刪除後不寫回、userscript 照舊用 `localStorage`。12 個把關各拿掉
+一次，測試都會紅。
 
 ### 紀錄儀表板（2026-08-03，v0.25.0）
 
@@ -709,7 +780,7 @@ how are your companies going to be making money because when you in the SpaceX I
 #### 每日呼叫次數上限
 
 `state.glossDailyCap`（預設 200）是**本專案自己設的煞車**，不是 Anthropic 的限制：
-用量記在 youtube.com 的 `localStorage`（`echoloop-gloss-usage`，按日期歸零），
+用量記在 `echoloop-gloss-usage`（按日期歸零；擴充功能裡在 `chrome.storage.local`，見「頁面資料搬家」），
 每送出一次請求就 +1，達到上限後詞義與翻譯都會停下並顯示「已達今日查詢上限」。
 目的是擋住「某個 bug 讓它整夜狂打 API」這種事故，面板上的「今日 N 次 ≈ $X」
 就是這個計數器。
@@ -717,11 +788,13 @@ how are your companies going to be making money because when you in the SpaceX I
 詞義與翻譯共用同一個計數器。目前沒有 UI 可以調，要改的話：
 
 ```js
-// YouTube 頁面的 console
-const s = JSON.parse(localStorage.getItem('echoloop-settings'));
+// 擴充功能的設定頁（chrome-extension://…/options.html）的 console；改完重新整理 YouTube 分頁
+const { 'echoloop-settings': s } = await chrome.storage.local.get('echoloop-settings');
 s.glossDailyCap = 500;                    // 0–10000
-localStorage.setItem('echoloop-settings', JSON.stringify(s));
+await chrome.storage.local.set({ 'echoloop-settings': s, 'echoloop-settings-at': Date.now() });
 ```
+
+（iOS app 與 userscript 還是在 `localStorage`：`echoloop-settings` 那個鍵，值是 JSON 字串。）
 
 Anthropic 自己的速率限制是另一回事（HTTP 429），由 `glossState.pausedUntil`
 依 `retry-after` 暫停處理。
@@ -1681,7 +1754,9 @@ content.js 只有一份，內部以 `IS_MOBILE_YT`（`location.hostname === 'm.y
 
 ### 本地 —— 桌面擴充功能
 
-**youtube.com 的 `localStorage`**（content.js 跑在 MAIN world，只拿得到這個）
+**頁面資料**：v0.59.0 起在擴充功能的 `chrome.storage.local`（經 `bridge.js` 讀寫，見
+「頁面資料搬家」）；在那之前、以及 iOS 與 userscript，在 youtube.com 的 `localStorage`。
+鍵名兩邊相同。
 
 | 鍵 | 內容 | 壽命 | 上雲 |
 |---|---|---|---|
@@ -1689,10 +1764,17 @@ content.js 只有一份，內部以 `IS_MOBILE_YT`（`location.hostname === 'm.y
 | `echoloop-settings-at` | 上一行最後修改時間，跟雲端比新舊用 | 永久 | — |
 | `echoloop-loops` | 各影片的選段循環（起訖秒數、字幕文字） | 永久 | ✅ `loops` |
 | `echoloop-gloss-usage` | 今日次數、token、金額（依 UTC 日期歸零）與累計金額 | 今日欄位每天歸零 | ❌（但每次呼叫另記一筆 `usage_events`） |
-| `echoloop-cloud-seeded`、`echoloop-gloss-migrated` | 一次性旗標 | 永久 | — |
+| `echoloop-cloud-seeded` | 一次性旗標：接上雲端前的設定與選段已經整份推過 | 永久 | — |
+
+**youtube.com 的 `localStorage`**（擴充功能裡只剩這兩個，都是描述那個 origin 本身的旗標）
+
+| 鍵 | 內容 | 壽命 | 上雲 |
+|---|---|---|---|
+| `echoloop-gloss-migrated` | 舊版 IndexedDB 詞義快取已經搬進擴充功能 | 永久 | — |
 | `echoloop-wipe-seen` | 這一頁上次清理對應的刪除時間（見「刪除資料」） | 永久 | — |
 
-`echoloop-gloss-ready` / `-req` / `-res` 是 postMessage 的頻道名稱，不是儲存。
+`echoloop-gloss-ready` / `-req` / `-res`、`echoloop-kv-req` / `-res` / `-changed` 是
+postMessage 的頻道名稱，不是儲存。
 
 **擴充功能的 `chrome.storage.local`**（background.js；清網站資料不會清到這裡）
 
@@ -1781,11 +1863,10 @@ content.js 只有一份，內部以 `IS_MOBILE_YT`（`location.hostname === 'm.y
    不含 `dev-key.json`。**iOS 那份還沒有對應的把關**：`ios/EchoLoop/dev-key.json`
    存在時會被 xcodegen 收進 app，上架 App Store 前要處理
 2. ~~**刪除**~~：已完成（見「刪除資料」）。沒做的：刪除某部影片、其他裝置的本地快取
-3. ~~**整包匯出**~~：已完成（見「匯出資料」）。沒做的：未登入時 YouTube 分頁裡的
-   設定與選段（跟第 4 項一起解決）
-4. **搬離 youtube.com 的 `localStorage`**：YouTube 自己的頁面腳本和它同源，讀得到
-   設定、選段與用量；清網站資料也會一起消失。桌面版搬到 `chrome.storage.local`，
-   iOS 另外處理
+3. ~~**整包匯出**~~：已完成（見「匯出資料」）
+4. ~~**搬離 youtube.com 的 `localStorage`**~~：桌面版已完成（見「頁面資料搬家」）。
+   **擴充功能啟用時 YouTube 的頁面腳本仍然拿得到這幾樣**（MAIN world 的本質），隱私
+   政策要照實寫。iOS 還在 WKWebView 的 `localStorage`
 5. **隱私政策與 Chrome Web Store 資料揭露**：以這份清單為底稿，寫明送給 Anthropic
    與 Supabase 的內容
 6. **iOS 要不要上雲**：不上雲的話，iOS 用戶的資料只存在那支手機上，要在政策裡講明
