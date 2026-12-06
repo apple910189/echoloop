@@ -664,6 +664,8 @@
 .el-cue-list {
   flex: 1;
   overflow-y: auto;
+  /* 捲到頂／底時不要把捲動串給 YouTube 頁面：游標在字幕上，捲的就只該是字幕 */
+  overscroll-behavior: contain;
   padding: 4px 0;
 }
 

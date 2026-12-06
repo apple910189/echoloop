@@ -3865,16 +3865,12 @@
     followPill.type = 'button';
     followPill.title = '回到目前播放的字幕並繼續跟隨';
     followPill.addEventListener('click', resumeFollow);
-    // 膠囊浮在清單上面但不是它的子元素，滾輪落在膠囊上不會捲到清單，而是一路
-    // 串到 YouTube 的頁面。攔下來轉給清單：使用者是在「字幕上」捲，膠囊只是剛好在那
-    followPill.addEventListener('wheel', (e) => {
-      e.preventDefault();
-      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? list.clientHeight : 1;
-      stopFollowAnim();
-      list.scrollTop += e.deltaY * unit;
-    }, { passive: false });
 
     sidebar.append(compactGrip, header, tools, segList, list, followPill);
+    // 游標在字幕面板裡，滾輪就只捲面板。少了這道，兩種情況會捲到 YouTube 頁面：
+    // 游標在標題列、工具列、膠囊這些捲不動的地方；或清單已經捲到頂／底（瀏覽器會把
+    // 捲動串給外層）。後者交給 CSS 的 overscroll-behavior: contain，這裡處理前者
+    sidebar.addEventListener('wheel', (e) => onSidebarWheel(e, sidebar, list), { passive: false });
     const host = workHost();
     host.appendChild(sidebar);
     if (!IS_MOBILE_YT) {
@@ -4176,6 +4172,30 @@
       followAnim = t < 1 ? requestAnimationFrame(step) : 0;
     };
     followAnim = requestAnimationFrame(step);
+  }
+
+  // 從游標底下往上找，路上有東西還能往這個方向捲就交給瀏覽器（清單本身、展開的
+  // 選段清單）；都捲不動就攔下來轉給字幕清單。轉過去也算「使用者自己捲」，暫停跟隨
+  function onSidebarWheel(e, sidebar, list) {
+    if (e.ctrlKey || !e.deltaY) return;            // ctrl+滾輪是縮放；橫向的不管
+    for (let n = e.target; n && n !== sidebar; n = n.parentElement) {
+      if (n === list) {
+        // 清單自己捲，撞到邊由 CSS 擋住串接。但字幕少到不滿一頁時清單根本捲不動，
+        // overscroll-behavior 不作用，捲動照樣串給頁面 —— 那種情況往下攔掉
+        if (list.scrollHeight > list.clientHeight) return;
+        break;
+      }
+      if (n.scrollHeight > n.clientHeight && /auto|scroll/.test(getComputedStyle(n).overflowY)) {
+        const canDown = n.scrollTop + n.clientHeight < n.scrollHeight - 1;
+        if (e.deltaY > 0 ? canDown : n.scrollTop > 0) return;
+      }
+    }
+    e.preventDefault();
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? list.clientHeight : 1;
+    const before = list.scrollTop;
+    stopFollowAnim();
+    list.scrollTop += e.deltaY * unit;
+    if (list.scrollTop !== before) pauseFollow();
   }
 
   // 膠囊上的箭頭指向目前播放那句在哪個方向；那句就在畫面上時不畫箭頭
