@@ -228,3 +228,40 @@ begin
     $f$, t);
   end loop;
 end $$;
+
+-- ---------------------------------------------------------------- 刪除帳號
+--
+-- 用戶自己刪掉自己的帳號。anon key 沒有權限碰 auth.users（那是 Supabase 管的
+-- schema），所以只能經由一個 security definer 的函式：它以擁有者（postgres）的
+-- 權限執行，但**只刪 auth.uid() 那一列** —— 呼叫者能刪的永遠只有自己。
+--
+-- 每張表的 user_id 都是 `references auth.users on delete cascade`，所以刪掉這一列，
+-- 九張表裡屬於他的資料會在同一個交易裡一起消失。不必（也不該）在這裡逐表刪：
+-- 新加一張表時漏改這裡，就會留下孤兒資料，而 cascade 不會漏。
+--
+-- search_path 寫死成空字串、所有名稱寫全名：security definer 函式若沿用呼叫者的
+-- search_path，呼叫者可以先建一個同名的物件讓它誤用 —— 這是 Postgres 文件明講的坑。
+--
+-- 未登入（anon）時 auth.uid() 是 null，`where id = null` 永遠不成立，什麼都不刪；
+-- 而且下面只授權給 authenticated。回傳刪掉的列數，0 就代表沒有這個人。
+
+create or replace function public.delete_my_account()
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  n integer;
+begin
+  if auth.uid() is null then
+    return 0;
+  end if;
+  delete from auth.users where id = auth.uid();
+  get diagnostics n = row_count;
+  return n;
+end;
+$$;
+
+revoke all on function public.delete_my_account() from public, anon;
+grant execute on function public.delete_my_account() to authenticated;
