@@ -263,8 +263,8 @@ service worker 碰不到。**讀路徑一行都沒動**：查詞、翻譯、開�
 `node tools/test_byok.js` 守著優先順序、實際送出的 `x-api-key`、`keyInfo` 的把關，
 以及 bridge 的變動通知。
 
-**還沒做**：沒有打包腳本。上架前要有一支產生 zip 的工具，**拒絕**把
-`data/dev-key.json` 包進去 —— 靠「記得先刪掉」是防不住的。
+上架用的 zip 由 `tools/pack_extension.py` 產生，它會拒絕把 `data/dev-key.json`
+包進去（見「版本與分支規範 → 打包上架」）。
 
 ### 紀錄儀表板（2026-08-03，v0.25.0）
 
@@ -1622,7 +1622,7 @@ content.js 只有一份，內部以 `IS_MOBILE_YT`（`location.hostname === 'm.y
 |---|---|---|
 | `data/wordlist.json` | 常用字表（唯讀，`build_wordlist.py` 產生） | 可以照樣打包 |
 | `data/supabase.json` | Supabase URL 與 anon key | 可以打包，anon key 本來就是公開的，安全靠 RLS |
-| `data/dev-key.json` | **開發者自己的 Anthropic 金鑰**（有它就優先於用戶的） | **絕對不能打包**：任何人解開安裝檔就拿得到。拿掉之後改用用戶在設定頁輸入的金鑰 |
+| `data/dev-key.json` | **開發者自己的 Anthropic 金鑰**（有它就優先於用戶的） | **絕對不能打包**：任何人解開安裝檔就拿得到。`pack_extension.py` 一律排除，用戶改用自己在設定頁輸入的金鑰 |
 
 ### 本地 —— iOS App
 
@@ -1681,8 +1681,9 @@ content.js 只有一份，內部以 `IS_MOBILE_YT`（`location.hostname === 'm.y
 
 ### 上架前的缺口（依嚴重程度排列）
 
-1. ~~**BYOK**~~：已完成（見「自帶金鑰」）。剩下的是**打包腳本**：產生上架用的 zip，
-   並拒絕把 `data/dev-key.json` 包進去
+1. ~~**BYOK**~~：已完成（見「自帶金鑰」），上架用的 zip 由 `pack_extension.py` 產生、
+   不含 `dev-key.json`。**iOS 那份還沒有對應的把關**：`ios/EchoLoop/dev-key.json`
+   存在時會被 xcodegen 收進 app，上架 App Store 前要處理
 2. **刪除**：用戶能刪除單筆提問紀錄、整部影片的資料，以及整個帳號（連帶清空雲端
    所有表與本地所有鍵）
 3. **整包匯出**：一個檔涵蓋上面所有表，而不只是詞庫
@@ -1726,6 +1727,32 @@ python3 tools/release.py minor -n   # 先預覽
 
 不必每合併一個分支就發一版。可以連續合併幾個分支，累積到一個有意義的段落
 再發布一次。
+
+### 打包上架（2026-12-06）
+
+```sh
+python3 tools/pack_extension.py              # → dist/echoloop-<版本>.zip
+python3 tools/pack_extension.py --no-cloud   # 不含 supabase.json
+python3 tools/pack_extension.py --dev        # 工作區現況，只供自己試裝
+```
+
+Chrome Web Store 收的是 zip，而 `extension/` 底下就躺著 `data/dev-key.json`。直接把
+資料夾壓起來，開發者的金鑰就跟著上架。這支腳本存在的理由就是**拒絕**：
+
+| 拒絕的情況 | 為什麼 |
+|---|---|
+| 工作區不乾淨，或 HEAD 沒有 `v<版本>` tag（`--dev` 跳過） | 上架的東西要能對回一個 commit |
+| manifest 版本 ≠ `ECHOLOOP_VERSION` | manifest 是產物，不一致代表沒重跑 build |
+| 任何檔案裡有 `sk-ant-` 開頭的長字串 | `dev-key.json` 本來就排除；這條擋「金鑰被貼進別的檔案」 |
+| `supabase.json` 是 service_role / secret key | 那把繞過所有 RLS，跟 `sync_supabase.py` 共用 `check_key` |
+| 沒有 `supabase.json` 又沒給 `--no-cloud` | 上架版沒有雲端是個決定，不是意外 |
+| manifest、`importScripts`、設定頁 `<script>` 引用的檔案不在包裡 | 少一個檔案是某個功能靜靜失效，審核不會幫你抓 |
+
+zip 寫完會**重新打開再檢查一次**，檢查的是真的要交出去的檔案。三道防線彼此獨立：
+排除清單、金鑰掃描、寫完後複檢 —— `test_pack.py` 驗過拿掉任何一道，另外兩道仍擋得住。
+`.md` 與點開頭的檔案不打包；時間戳固定，同樣內容打兩次 bytes 一模一樣。
+
+`python3 tools/test_pack.py` 守著每一條拒絕規則（用假金鑰，不碰真的那把）。
 
 ### 版號怎麼選
 

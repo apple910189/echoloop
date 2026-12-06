@@ -20,17 +20,18 @@ python3 tools/build_wordlist.py          # 一次性，約 $0.26
 格式：`{"word": "詞義", ...}`，一字多義用「／」分隔，例如 `"bank": "銀行／河岸"`。
 執行期只讀不寫。
 
-## dev-key.json（不進版控）
+## dev-key.json（不進版控，也不打包）
 
-由 `python3 tools/sync_key.py` 從 `.env` 的 `ANTHROPIC_API_KEY` 產生，讓
-`background.js` 在 `chrome.storage.local` 沒有金鑰時當備援讀取 —— 因為瀏覽器
-擴充功能執行期讀不到 `.env`。
+由 `python3 tools/sync_key.py` 從 `.env` 的 `ANTHROPIC_API_KEY` 產生。**開發者專用**：
+它存在時優先於用戶在設定頁輸入的金鑰（見專案 README「自帶金鑰」），所以開發機不必
+在設定頁重打一次。
 
 `.env` 仍是金鑰的唯一真相；這個檔案只是產物，已列入 `.gitignore`。
 改完 `.env` 要重跑 `sync_key.py` 並在 `chrome://extensions` 重新載入擴充功能。
+用 `--clear` 可刪除此檔。
 
-要分發給別人時請改用面板上的「API Key」按鈕（那條路徑金鑰只進
-`chrome.storage.local`，不會落地成檔案）。用 `--clear` 可刪除此檔。
+**上架用的 zip 一律不含這個檔案**：`tools/pack_extension.py` 會排除它，並掃描其他
+檔案有沒有金鑰被貼進去。用戶在擴充功能的「選項」頁輸入自己的金鑰。
 
 ## en_top_frequency.txt
 
