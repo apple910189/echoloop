@@ -947,7 +947,7 @@
 
   function applyAiModeUI() {
     const on = state.aiMode;
-    for (const id of ['el-stack', 'el-dock', 'el-sidebar', 'el-ask']) {
+    for (const id of ['el-stack', 'el-dock', 'el-sidebar', 'el-ask', 'el-mini']) {
       const node = document.getElementById(id);
       if (node) node.classList.toggle('el-ai-mode', on);
     }
@@ -4108,7 +4108,7 @@
     // 反推會誤判成「現在是關的」，於是按鍵怎麼按都只會開、開不了關。
     state.workOpen = open != null ? open : !state.workOpen;
     // 明確要開（按鈕或快捷鍵）就代表要看得到它，順手解除整體隱藏
-    if (state.workOpen) state.panelHidden = false;
+    if (state.workOpen) { state.panelHidden = false; expandFromMini(); }
     // 關掉就沒有字幕可以點了，挑字模式跟著結束（兩種模式都靠字幕列），AI 互動也是
     else {
       if (state.aiMode) setAiMode(false);
@@ -6704,8 +6704,21 @@
 
   // 各面板「該不該看得見」的唯一算式：自己開著，而且沒有被工具列圖示整體隱藏。
   // 整體隱藏刻意不動 workOpen —— 再按一次圖示要回到原本開著的那幾個。
+  //
+  // 桌面版收合成 EL 圓鈕時，工作區也一起收：圓鈕的意思是「EchoLoop 先讓開」，
+  // 留一塊字幕／提問在畫面上等於沒讓開。一樣不動 workOpen，展開時原樣回來。
+  // AI 互動模式也不關 —— 它是狀態不是版面，展開回來還在原本的模式裡（圓鈕會換成
+  // 互動模式的配色提醒這件事）。
   function panelShown(open) {
-    return Boolean(open) && !state.panelHidden;
+    return Boolean(open) && !state.panelHidden && !(state.panelCollapsed && !IS_MOBILE_YT);
+  }
+
+  // 明確要看到工作區（按鈕、快捷鍵、AI 互動）時順手展開圓鈕，面板對齊圓鈕現在的位置
+  function expandFromMini() {
+    if (!state.panelCollapsed || IS_MOBILE_YT) return;
+    const panel = document.getElementById('el-panel');
+    if (panel) alignPanelToMini(panel);
+    state.panelCollapsed = false;
   }
 
   // EchoLoop 在頁面上的每一個浮動節點，顯示狀態一次算完，避免各處各判斷一次而不同步
@@ -6786,6 +6799,7 @@
     if (!mini) {
       mini = el('button', 'el-mini', 'EL');
       mini.id = 'el-mini';
+      mini.classList.toggle('el-ai-mode', state.aiMode);
       mini.title = '點一下展開面板；按住可拖走';
       mini.addEventListener('click', () => collapsePanel(false));
       // 圓鈕自己就是拖曳把手；搬到哪，展開後的面板就跟到哪（見 alignPanelToMini）

@@ -77,6 +77,9 @@ const HARNESS = `
   function attachAskBox() {}
   function askIsDetached() { return false; }
   function toggleSettings() {}
+  // 圓鈕的定位要量真的版面，這裡只看顯示狀態
+  function miniAnchor() { return { left: 0, top: 0 }; }
+  function alignPanelToMini() {}
 `;
 
 const api = new Function(`
@@ -85,10 +88,11 @@ const api = new Function(`
   ${slice('function togglePanel(show)', '  // 不管是「整體隱藏」')}
   ${slice('function toggleWorkspace(open)', '  // 當前播放位置對應的字幕句高亮')}
   ${slice('function setAskOpen(open)', '  function setAskSide(')}
-  return { state, nodes, calls, togglePanel, toggleWorkspace, setAskOpen, applyPanelVisibility };
+  ${slice('function collapsePanel(collapse)', '  // 各面板「該不該看得見」')}
+  return { state, nodes, calls, togglePanel, toggleWorkspace, setAskOpen, collapsePanel, applyPanelVisibility };
 `)();
 
-const { state, nodes, calls, togglePanel, toggleWorkspace, setAskOpen } = api;
+const { state, nodes, calls, togglePanel, toggleWorkspace, setAskOpen, collapsePanel } = api;
 
 const shown = (id) => nodes[id].style.display !== 'none';
 const snapshot = () => ({
@@ -164,6 +168,26 @@ toggleWorkspace(false);
 togglePanel();   // 隱藏
 setAskOpen(true);
 check('整體隱藏中叫回提問也看得到', !state.panelHidden && shown('el-ask') && shown('el-stack'), snapshot());
+
+console.log('收合成 EL 圓鈕：主面板與工作區全部讓開，AI 互動模式不關');
+toggleWorkspace(true);
+setAskOpen(true);
+state.aiMode = true;
+collapsePanel(true);
+check('主面板收起', !shown('el-panel'), snapshot());
+check('工作區也收起', !shown('el-stack') && !shown('el-sidebar') && !shown('el-ask'), snapshot());
+check('沒有洗掉 workOpen／askOpen', state.workOpen && state.askOpen);
+check('AI 互動模式還在', state.aiMode === true);
+collapsePanel(false);
+check('展開後全部回來', shown('el-panel') && shown('el-stack') && shown('el-ask'), snapshot());
+check('展開後 AI 互動模式還在', state.aiMode === true);
+state.aiMode = false;
+
+console.log('收合中叫回提問：要展開看得到，不能只改到 state');
+toggleWorkspace(false);
+collapsePanel(true);
+setAskOpen(true);
+check('圓鈕展開、工作區看得到', !state.panelCollapsed && shown('el-panel') && shown('el-ask'), snapshot());
 
 console.log(failed ? `\n${failed} 項失敗` : '\n全部通過');
 process.exit(failed ? 1 : 0);

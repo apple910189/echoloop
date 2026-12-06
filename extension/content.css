@@ -204,13 +204,16 @@
 }
 
 /* 收合後的 EL 圓鈕：停在面板原本那顆眼睛鈕的位置，點一下把面板叫回來 */
+/* 整顆的不透明度最多 40%：收合就是要讓開，不該在影片上留一顆搶眼的鈕。
+   設定的透明度更低時跟著更低。用整顆 opacity 而不是只調底色，字也一起淡。 */
 .el-mini {
   position: fixed;
   z-index: 3000;
   width: 34px;
   height: 34px;
   border-radius: 50%;
-  background: rgba(20, 20, 20, calc(0.92 * var(--el-alpha, 1)));
+  opacity: min(var(--el-alpha, 1), 0.4);
+  background: rgba(20, 20, 20, 0.92);
   color: #3ea6ff;
   border: 1px solid rgba(255, 255, 255, 0.25);
   font-family: "Roboto", "Noto Sans TC", sans-serif;
@@ -223,7 +226,16 @@
 }
 
 .el-mini:hover {
-  background: rgba(40, 40, 40, calc(0.95 * var(--el-alpha, 1)));
+  background: rgba(40, 40, 40, 0.95);
+}
+
+/* AI 互動模式還開著：圓鈕換成互動模式的紫色漸層與光暈，展開前就看得出來 */
+.el-mini.el-ai-mode,
+.el-mini.el-ai-mode:hover {
+  background: linear-gradient(135deg, #8b5cf6, #d946ef);
+  border-color: #c4b5fd;
+  color: #fff;
+  box-shadow: 0 0 0 1px rgba(167, 139, 250, 0.55), 0 0 18px rgba(139, 92, 246, 0.6);
 }
 
 /* 停用狀態的浮球：變灰，作為重新啟用入口 */
