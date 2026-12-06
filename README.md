@@ -1533,6 +1533,122 @@ content.js 只有一份，內部以 `IS_MOBILE_YT`（`location.hostname === 'm.y
 
 備援：若 Userscripts 拿不到頁面 JS 環境，退回 Safari「切換為桌面版網站」讓 DOM 與桌面一致；再不行才評估 Xcode 打包路線。
 
+## 用戶資料清單（2026-12-06）
+
+**目標是將來上架給一般用戶**，那時每個用戶的資料都要能盤點、匯出、刪除。這份清單是
+那件事的檢核表，也是隱私政策的草稿。新增任何會存東西、或會把東西送出去的功能時，
+**同一個 commit 裡更新這裡**；清單和程式碼對不上，比沒有清單還糟。
+
+方向沿用「帳號與雲端紀錄」一節：**雲端（Supabase）是每個用戶資料的正本，本地只是
+快取**。所以「統一管理」指的是以雲端為準、能整包匯出與刪除，不是把本地的幾個儲存
+位置併成一個。
+
+### 本地 —— 桌面擴充功能
+
+**youtube.com 的 `localStorage`**（content.js 跑在 MAIN world，只拿得到這個）
+
+| 鍵 | 內容 | 壽命 | 上雲 |
+|---|---|---|---|
+| `echoloop-settings` | 全部 UI 設定（速度、跳轉秒數、版面、透明度、字級、提問模型、每日上限…，欄位見 `saveSettings`） | 永久 | ✅ `settings` |
+| `echoloop-settings-at` | 上一行最後修改時間，跟雲端比新舊用 | 永久 | — |
+| `echoloop-loops` | 各影片的選段循環（起訖秒數、字幕文字） | 永久 | ✅ `loops` |
+| `echoloop-gloss-usage` | 今日次數、token、金額（依 UTC 日期歸零）與累計金額 | 今日欄位每天歸零 | ❌（但每次呼叫另記一筆 `usage_events`） |
+| `echoloop-cloud-seeded`、`echoloop-gloss-migrated` | 一次性旗標 | 永久 | — |
+
+`echoloop-gloss-ready` / `-req` / `-res` 是 postMessage 的頻道名稱，不是儲存。
+
+**擴充功能的 `chrome.storage.local`**（background.js；清網站資料不會清到這裡）
+
+| 鍵 | 內容 | 壽命 | 上雲 |
+|---|---|---|---|
+| `g:<word>` | 全域詞義（非多義字） | 永久 | ✅ `gloss_global` |
+| `vid:<id>\|<lang>`、`vidIndex` | 單片詞義（含多義字）與汰換佇列 | LRU 60 部 | ✅ `gloss_video` |
+| `tr:<id>\|<lang>`、`trIndex` | 整句翻譯與汰換佇列 | LRU 60 部 | ✅ `translations` |
+| `ask:<id>\|<lang>`、`askIndex` | 提問回答快取與汰換佇列 | LRU 60 部 | ✅ `ask_answers`（只上傳，不會補回本地） |
+| `syncQueue` | 還沒送上雲的寫入，上限 2000 筆 | 送出即刪 | — |
+| `lastSyncError` | 最近一次被丟棄的批次，設定頁顯示 | 按「知道了」即刪 | — |
+| `sbSession` | Supabase 的 access / refresh token、email | 登出即刪 | — |
+
+**IndexedDB `echoloop`（store `gloss`）**：舊版詞義快取。有擴充功能時會搬進
+`chrome.storage.local`；只有沒有擴充功能空間的環境（iOS）還在用。
+
+**打包在擴充功能裡的檔案**（不是用戶資料，但上架時一定要處理）
+
+| 檔案 | 內容 | 上架時 |
+|---|---|---|
+| `data/wordlist.json` | 常用字表（唯讀，`build_wordlist.py` 產生） | 可以照樣打包 |
+| `data/supabase.json` | Supabase URL 與 anon key | 可以打包，anon key 本來就是公開的，安全靠 RLS |
+| `data/dev-key.json` | **開發者自己的 Anthropic 金鑰** | **絕對不能打包**：任何人解開安裝檔就拿得到 |
+
+### 本地 —— iOS App
+
+| 位置 | 內容 |
+|---|---|
+| WKWebView 的 youtube.com `localStorage` | 同桌面版那幾個鍵 |
+| WKWebView 的 IndexedDB `echoloop` | 詞義快取（iOS 沒有 `chrome.storage`） |
+| Keychain | 用戶貼上的 Anthropic 金鑰（`KeychainStore`，不交給網頁） |
+| App bundle 的 `dev-key.json` | 同桌面版，開發者金鑰 |
+
+**iOS 目前完全不上雲**：沒有登入，也沒有同步佇列。在 iPhone 上查的字、問的問題，
+雲端沒有紀錄。
+
+### 雲端 —— Supabase
+
+每張表都有 `user_id`（`references auth.users on delete cascade`），RLS 一律是
+`user_id = auth.uid()`。詳細欄位見 `supabase/schema.sql`。
+
+| 表 | 內容 | 隱私上較敏感的欄位 |
+|---|---|---|
+| `auth.users` | 帳號 | email、密碼雜湊 |
+| `settings` | 整包設定 jsonb | — |
+| `loops` | 選段 | `text`（字幕原文） |
+| `gloss_global` / `gloss_video` | 詞義 | `video_id`（看過哪些影片） |
+| `translations` | 整句翻譯 | `video_id` |
+| `ask_sessions` | 提問場次 | `video_title`、`ctx_text`（圈選的字幕） |
+| `ask_messages` | 逐則問答 | `text`（**用戶自己打的問題**） |
+| `ask_answers` | 付過錢的回答快取 | — |
+| `usage_events` | 每次 API 呼叫的 token 與花費 | `video_id` |
+
+合起來就是**一份完整的觀看紀錄**：看過哪些影片、什麼時候、卡在哪一句、問了什麼。
+這是上架時隱私政策要寫清楚的重點。
+
+紀錄儀表板（`web/index.html`，經 `tools/dashboard.py` 開在 127.0.0.1）只讀上面這些
+表，自己的登入 session 存在那個 origin 的 `localStorage`。
+
+### 送到第三方的資料
+
+| 對象 | 送什麼 | 什麼時候 |
+|---|---|---|
+| Anthropic API | 詞義：單字＋所在句子（截到 200 字）<br>翻譯：整句字幕<br>提問：影片標題、字幕軌、圈選內容與前後幾行、整串對話 | 每次查詢；金鑰目前是開發者的 |
+| Supabase | 上面那張表的全部內容；登入時的 email 與密碼 | 登入、同步 |
+| YouTube | 不額外送東西；字幕是在頁面內用 YouTube 自己的 session 抓的 | — |
+
+### 匯出與刪除的現況
+
+| 資料 | 用戶能匯出嗎 | 用戶能刪除嗎 |
+|---|---|---|
+| 詞義、翻譯、提問回答快取 | ✅ 面板「詞庫 匯出」（只限本地，只限擴充功能） | 只能「清除譯文」（單片、單軌、只清本地） |
+| 設定、選段 | ❌ | 選段能刪，**但只刪本地**：雲端那份還在，換新機器會拿回刪除前的版本（`saveSegLoops` 的註解說明了為什麼不做墓碑） |
+| 提問紀錄（`ask_sessions` / `ask_messages`） | ❌（儀表板只能看） | ❌ |
+| 用量紀錄 | ❌ | ❌ |
+| 帳號本身 | — | ❌（目前只能由管理者在 Supabase 後台刪，`on delete cascade` 會連帶清掉所有表） |
+
+整個程式碼裡**沒有任何一條對 Supabase 發 DELETE 的路徑**。
+
+### 上架前的缺口（依嚴重程度排列）
+
+1. **BYOK**：拿掉打包的 `dev-key.json`，改成用戶自己的金鑰（Phase 4，major 版號）。
+   金鑰只存在用戶裝置（`chrome.storage.local` / Keychain），不上雲
+2. **刪除**：用戶能刪除單筆提問紀錄、整部影片的資料，以及整個帳號（連帶清空雲端
+   所有表與本地所有鍵）
+3. **整包匯出**：一個檔涵蓋上面所有表，而不只是詞庫
+4. **搬離 youtube.com 的 `localStorage`**：YouTube 自己的頁面腳本和它同源，讀得到
+   設定、選段與用量；清網站資料也會一起消失。桌面版搬到 `chrome.storage.local`，
+   iOS 另外處理
+5. **隱私政策與 Chrome Web Store 資料揭露**：以這份清單為底稿，寫明送給 Anthropic
+   與 Supabase 的內容
+6. **iOS 要不要上雲**：不上雲的話，iOS 用戶的資料只存在那支手機上，要在政策裡講明
+
 ## 版本與分支規範（2026-07-31）
 
 ### 原則
