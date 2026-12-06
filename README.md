@@ -1745,8 +1745,9 @@ content.js 只有一份，內部以 `IS_MOBILE_YT`（`location.hostname === 'm.y
 ## 用戶資料清單（2026-12-06）
 
 **目標是將來上架給一般用戶**，那時每個用戶的資料都要能盤點、匯出、刪除。這份清單是
-那件事的檢核表，也是隱私政策的草稿。新增任何會存東西、或會把東西送出去的功能時，
-**同一個 commit 裡更新這裡**；清單和程式碼對不上，比沒有清單還糟。
+那件事的檢核表，也是隱私政策（`docs/privacy-policy.md`）與商店資料揭露
+（`docs/chrome-web-store.md`）的底稿。新增任何會存東西、或會把東西送出去的功能時，
+**同一個 commit 裡更新這裡與那兩份**；清單和程式碼對不上，比沒有清單還糟。
 
 方向沿用「帳號與雲端紀錄」一節：**雲端（Supabase）是每個用戶資料的正本，本地只是
 快取**。所以「統一管理」指的是以雲端為準、能整包匯出與刪除，不是把本地的幾個儲存
@@ -1867,8 +1868,14 @@ postMessage 的頻道名稱，不是儲存。
 4. ~~**搬離 youtube.com 的 `localStorage`**~~：桌面版已完成（見「頁面資料搬家」）。
    **擴充功能啟用時 YouTube 的頁面腳本仍然拿得到這幾樣**（MAIN world 的本質），隱私
    政策要照實寫。iOS 還在 WKWebView 的 `localStorage`
-5. **隱私政策與 Chrome Web Store 資料揭露**：以這份清單為底稿，寫明送給 Anthropic
-   與 Supabase 的內容
+5. **隱私政策與 Chrome Web Store 資料揭露**：草稿完成（`docs/privacy-policy.md`、
+   `docs/chrome-web-store.md`，2026-12-06）。還沒定的：開發者名稱與聯絡 email、
+   Supabase 區域、年齡門檻、政策網址、英文版、上架時開不開放註冊 —— 清單在
+   `chrome-web-store.md` 最後一節。寫的過程中發現、還沒改的：
+   - `activeTab` 用不到（`host_permissions` 已經涵蓋 YouTube），多要的權限是常見退件理由
+   - `https://*.supabase.co/*` 太寬，應收窄成實際專案的網址
+   - 舊版 IndexedDB 詞義快取搬進擴充功能後沒有刪，會留在 youtube.com 的 origin 直到
+     「刪除所有資料」或清網站資料（政策照實寫了）
 6. **iOS 要不要上雲**：不上雲的話，iOS 用戶的資料只存在那支手機上，要在政策裡講明
 
 ## 版本與分支規範（2026-07-31）
