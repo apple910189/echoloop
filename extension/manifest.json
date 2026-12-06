@@ -25,7 +25,6 @@
   },
   "permissions": [
     "scripting",
-    "activeTab",
     "storage"
   ],
   "host_permissions": [
