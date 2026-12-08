@@ -44,3 +44,16 @@ python3 tools/release.py minor      # patch / minor / major，-n 只預覽
 
 `sync_supabase.py` 會解開 JWT 主動擋下 `service_role` 金鑰 —— 那把金鑰繞過所有
 RLS，不要想辦法把那道檢查關掉。
+
+## 新機器：先確認環境齊不齊
+
+這個 repo 在兩台 Mac 上輪流開發。`git clone` 只帶程式碼，機密檔案（`.env`）與產物
+（兩份 `dev-key.json`、`supabase.json`、`dist/`、`EchoLoop.xcodeproj`）都不在裡面，
+少了的症狀是功能靜靜不動、不是報錯。所以在一台沒動過的機器上動手前先跑：
+
+```sh
+python3 tools/doctor.py     # 只看、不動手，缺什麼就印修法
+```
+
+完整說明（含 `.env` 怎麼搬、兩台機器的 tag 怎麼不打架）在
+`docs/setup-new-machine.md`。

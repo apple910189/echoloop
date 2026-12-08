@@ -2055,8 +2055,12 @@ dist/           # 打包產物（echoloop.user.js，由 tools/build_userscript.p
 supabase/       # 雲端資料模型（schema.sql，貼進 Supabase 的 SQL Editor 執行）
 web/            # 紀錄儀表板（單一檔案，用 tools/dashboard.py 開）
 tools/          # 確定性執行的腳本
+docs/           # 上架文件、privacy policy、新機器的開發環境設定
 workflows/      # 定義做什麼、怎麼做的 Markdown SOP
 ```
+
+換一台 Mac 開發（`git clone` 之後缺什麼、`.env` 怎麼搬、兩台機器的 tag 怎麼不打架）
+見 `docs/setup-new-machine.md`，環境檢查用 `python3 tools/doctor.py`。
 
 `extension/` 底下由 `.env` 產生、不進版控的兩個檔案：
 
